@@ -266,6 +266,14 @@ class Transcriber:
             "Tarefas permitidas (só estas):\n"
             "• Adicionar pontuação (vírgulas, pontos, interrogações).\n"
             "• Corrigir maiúsculas (início de frase, nomes próprios).\n"
+            # Erro clássico de ditado em português: o reconhecimento de voz não
+            # distingue 'e' de 'é', 'a' de 'à', 'mas' de 'mais'. A regra é
+            # deliberadamente estreita — só troca quando a gramática da frase
+            # não admite a outra forma, nunca por interpretação de sentido.
+            "• Corrigir troca de homófonos que o reconhecimento de voz erra "
+            "(e/é, a/à/há, mas/mais, mal/mau, porque/por que) SOMENTE quando "
+            "a gramática da frase tornar a forma escrita impossível. Na "
+            "menor dúvida, deixe como está.\n"
             "• Trocar 'nova linha' por quebra de linha, 'parágrafo' por linha em branco, "
             "'ponto final' por '.', 'vírgula' por ','.\n"
             "• Aplicar grafia do dicionário quando reconhecer o termo foneticamente.\n\n"
