@@ -138,8 +138,16 @@ class TestWhisperPrompt(unittest.TestCase):
 
 
 class TestProfiles(unittest.TestCase):
-    def test_code_editor(self):
-        win = WindowInfo(hwnd=1, title="main.py - projeto", exe="code.exe")
+    def test_editor_moderno_usa_prosa(self):
+        """VS Code/Cursor recebem muito texto corrido (chat com IA, commits),
+        então prosa bem pontuada vale mais que o perfil técnico."""
+        for exe in ("code.exe", "cursor.exe", "windsurf.exe"):
+            with self.subTest(exe=exe):
+                win = WindowInfo(hwnd=1, title="main.py - projeto", exe=exe)
+                self.assertEqual(resolve_profile(win), PROFILE_DEFAULT)
+
+    def test_ide_tradicional_usa_perfil_tecnico(self):
+        win = WindowInfo(hwnd=1, title="Projeto - PyCharm", exe="pycharm64.exe")
         self.assertEqual(resolve_profile(win), PROFILE_CODE)
 
     def test_terminal(self):

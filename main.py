@@ -188,9 +188,13 @@ class AppController:
                 resolve_profile(self._capture_window)
                 if self.config.smart_profiles else PROFILE_DEFAULT
             )
+            # O título entra no prompt do Whisper, então precisa aparecer no
+            # log: sem ele não dá para saber se um erro de transcrição veio do
+            # áudio ou de um contexto que puxou o modelo para a palavra errada.
             logger.info(
                 f"Contexto: {self._capture_window.app_name} "
-                f"(perfil: {self._capture_profile})"
+                f"(perfil: {self._capture_profile}) "
+                f"janela='{self._capture_window.clean_title[:60]}'"
             )
 
             self.feedback.recording_started()

@@ -58,12 +58,14 @@ PROFILE_LABELS = {
 }
 
 # Executável → perfil. Nomes sempre em minúsculas, sem caminho.
+#
+# VS Code, Cursor e Windsurf ficam de fora do perfil "code" de propósito:
+# hoje se escreve muito mais texto corrido dentro deles (chat com IA,
+# comentários, mensagens de commit) do que comando puro, e prosa sem
+# pontuação incomoda mais do que um comando com ponto final a mais.
+# Terminais e IDEs tradicionais continuam no perfil técnico.
 _EXE_PROFILES = {
     # Editores de código e terminais
-    "code.exe": PROFILE_CODE,
-    "code - insiders.exe": PROFILE_CODE,
-    "cursor.exe": PROFILE_CODE,
-    "windsurf.exe": PROFILE_CODE,
     "devenv.exe": PROFILE_CODE,
     "idea64.exe": PROFILE_CODE,
     "pycharm64.exe": PROFILE_CODE,
