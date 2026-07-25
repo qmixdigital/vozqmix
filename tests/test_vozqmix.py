@@ -1,0 +1,378 @@
+"""
+Testes das partes puras do VozQMIX (sem microfone, sem rede, sem GUI).
+
+Rodar:  python -m unittest discover -s tests -v
+
+Nada aqui toca no %APPDATA% real: histórico e fila de pendentes recebem
+diretórios temporários.
+"""
+
+import os
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+import soundfile as sf
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+
+from audio_recorder import AudioRecorder, Recording, SILENCE_RMS  # noqa: E402
+from config import Config, PROVIDER_DEFAULTS, _dpapi_decrypt, _dpapi_encrypt  # noqa: E402
+from feedback import Feedback  # noqa: E402
+from history import History  # noqa: E402
+from pending import PendingQueue  # noqa: E402
+from transcriber import Transcriber  # noqa: E402
+from utils import friendly_error, is_transient  # noqa: E402
+from window_context import (  # noqa: E402
+    PROFILE_CHAT, PROFILE_CODE, PROFILE_DEFAULT, PROFILE_EMAIL,
+    WindowInfo, resolve_profile,
+)
+
+
+class TestErrorClassification(unittest.TestCase):
+    def test_auth_error_is_friendly_and_permanent(self):
+        self.assertIn("inválida", friendly_error("AuthenticationError: 401"))
+        self.assertFalse(is_transient("AuthenticationError: 401"))
+
+    def test_network_errors_are_transient(self):
+        for err in ("APIConnectionError: connection failed",
+                    "Read timed out",
+                    "HTTP 503 Service Unavailable",
+                    "RateLimitError: 429"):
+            with self.subTest(err=err):
+                self.assertTrue(is_transient(err))
+
+    def test_transient_message_mentions_reenvio(self):
+        self.assertIn("reenvio", friendly_error("APIConnectionError: connection"))
+
+
+class TestPolishGuards(unittest.TestCase):
+    """As proteções do pós-processamento (o bug do texto truncado morava aqui)."""
+
+    def setUp(self):
+        self.t = Transcriber(api_key="gsk_test", provider="groq",
+                             dictionary=["QMIX", "Cloudflare"])
+
+    def test_token_budget_scales_with_text(self):
+        short = Transcriber._polish_token_budget("oi" * 10)
+        long = Transcriber._polish_token_budget("palavra " * 1000)
+        self.assertGreater(long, short)
+        self.assertLessEqual(long, 4096)
+
+    def test_token_budget_covers_long_dictation(self):
+        # 5 minutos de fala ≈ 4000+ caracteres: o cálculo antigo (min(2000, ...))
+        # cortava a resposta no meio sem avisar.
+        text = "palavra " * 700  # ~5600 chars
+        self.assertGreater(Transcriber._polish_token_budget(text), 2000)
+
+    def test_rejects_hallucination(self):
+        original = "qual o melhor jeito de fazer isso"
+        hallucinated = "Existem várias formas! " * 20
+        self.assertFalse(Transcriber._looks_sane(original, hallucinated))
+
+    def test_rejects_truncation(self):
+        original = "a" * 400
+        truncated = "a" * 100
+        self.assertFalse(Transcriber._looks_sane(original, truncated))
+
+    def test_accepts_normal_polish(self):
+        original = "bom dia tudo bem com voce hoje eu queria falar sobre o projeto"
+        polished = "Bom dia, tudo bem com você? Hoje eu queria falar sobre o projeto."
+        self.assertTrue(Transcriber._looks_sane(original, polished))
+
+    def test_ate_tres_palavras_nunca_usa_llm(self):
+        self.t.post_process = True
+        self.assertFalse(self.t._should_polish("abrir o terminal"))
+        self.assertFalse(self.t._should_polish("sim"))
+
+    def test_curto_bem_formatado_dispensa_llm(self):
+        # O Whisper já devolveu maiúscula e ponto final: o LLM não teria o que
+        # fazer e a chamada seria só latência.
+        self.t.post_process = True
+        self.assertFalse(self.t._should_polish("Vamos testar isso agora."))
+
+    def test_curto_mal_formatado_usa_llm(self):
+        self.t.post_process = True
+        self.assertTrue(self.t._should_polish("abrir o terminal agora e rodar"))
+
+    def test_long_dictation_uses_llm(self):
+        self.t.post_process = True
+        self.assertTrue(self.t._should_polish(" ".join(["palavra"] * 30)))
+
+    def test_texto_vazio_nao_usa_llm(self):
+        self.t.post_process = True
+        self.assertFalse(self.t._should_polish("   "))
+
+    def test_disabled_post_process_never_polishes(self):
+        self.t.post_process = False
+        self.assertFalse(self.t._should_polish(" ".join(["palavra"] * 50)))
+
+
+class TestWhisperPrompt(unittest.TestCase):
+    def setUp(self):
+        self.t = Transcriber(api_key="gsk_test", dictionary=["QMIX", "Payload"])
+
+    def test_includes_dictionary(self):
+        self.assertIn("QMIX", self.t._whisper_prompt(""))
+
+    def test_includes_window_title_when_enabled(self):
+        prompt = self.t._whisper_prompt("dr-henrique-bufaical - VS Code")
+        self.assertIn("Contexto:", prompt)
+        self.assertIn("bufaical", prompt)
+
+    def test_skips_window_title_when_disabled(self):
+        self.t.window_context = False
+        self.assertNotIn("Contexto:", self.t._whisper_prompt("qualquer coisa"))
+
+    def test_no_prompt_without_context(self):
+        t = Transcriber(api_key="gsk_test", dictionary=[])
+        self.assertIsNone(t._whisper_prompt(""))
+
+    def test_prompt_is_capped(self):
+        t = Transcriber(api_key="gsk_test", dictionary=["palavra"] * 200)
+        self.assertLessEqual(len(t._whisper_prompt("titulo")), 400)
+
+
+class TestProfiles(unittest.TestCase):
+    def test_code_editor(self):
+        win = WindowInfo(hwnd=1, title="main.py - projeto", exe="code.exe")
+        self.assertEqual(resolve_profile(win), PROFILE_CODE)
+
+    def test_terminal(self):
+        win = WindowInfo(hwnd=1, title="PowerShell", exe="windowsterminal.exe")
+        self.assertEqual(resolve_profile(win), PROFILE_CODE)
+
+    def test_browser_whatsapp(self):
+        win = WindowInfo(hwnd=1, title="WhatsApp Web", exe="chrome.exe")
+        self.assertEqual(resolve_profile(win), PROFILE_CHAT)
+
+    def test_browser_gmail(self):
+        win = WindowInfo(
+            hwnd=1, title="Caixa de entrada - Gmail - Google Chrome",
+            exe="chrome.exe",
+        )
+        self.assertEqual(resolve_profile(win), PROFILE_EMAIL)
+
+    def test_browser_generico_fica_no_padrao(self):
+        win = WindowInfo(hwnd=1, title="Notícias do dia", exe="msedge.exe")
+        self.assertEqual(resolve_profile(win), PROFILE_DEFAULT)
+
+    def test_app_desconhecido(self):
+        win = WindowInfo(hwnd=1, title="Programa X", exe="qualquer.exe")
+        self.assertEqual(resolve_profile(win), PROFILE_DEFAULT)
+
+    def test_janela_vazia(self):
+        self.assertEqual(resolve_profile(WindowInfo()), PROFILE_DEFAULT)
+
+    def test_clean_title_remove_sufixo_do_navegador(self):
+        win = WindowInfo(title="Meu projeto - Google Chrome", exe="chrome.exe")
+        self.assertEqual(win.clean_title, "Meu projeto")
+
+    def test_app_name(self):
+        self.assertEqual(WindowInfo(exe="code.exe").app_name, "code")
+
+
+class TestHistory(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, 'history.json')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_add_and_order(self):
+        h = History(max_items=5, path=self.path)
+        h.add("primeiro")
+        h.add("segundo")
+        self.assertEqual(h.latest().text, "segundo")
+        self.assertEqual(len(h.items()), 2)
+
+    def test_respects_cap(self):
+        h = History(max_items=3, path=self.path)
+        for i in range(10):
+            h.add(f"texto {i}")
+        self.assertEqual(len(h.items()), 3)
+        self.assertEqual(h.latest().text, "texto 9")
+
+    def test_persists_between_instances(self):
+        h = History(max_items=5, path=self.path)
+        h.add("sobrevive ao restart", app="code", profile=PROFILE_CODE)
+        reloaded = History(max_items=5, path=self.path)
+        self.assertEqual(reloaded.latest().text, "sobrevive ao restart")
+        self.assertEqual(reloaded.latest().app, "code")
+
+    def test_disabled_history_writes_nothing(self):
+        h = History(max_items=0, path=self.path)
+        h.add("não deveria gravar")
+        self.assertEqual(h.items(), [])
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_clear(self):
+        h = History(max_items=5, path=self.path)
+        h.add("algo")
+        h.clear()
+        self.assertEqual(h.items(), [])
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_preview_marca_nao_colado(self):
+        h = History(max_items=5, path=self.path)
+        h.add("texto que ficou no clipboard", pasted=False)
+        self.assertIn("⚠", h.latest().preview())
+
+    def test_preview_trunca(self):
+        h = History(max_items=5, path=self.path)
+        h.add("palavra " * 50)
+        self.assertLessEqual(len(h.latest().preview(width=42)), 50)
+
+
+class TestPendingQueue(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.queue = PendingQueue(directory=os.path.join(self.tmp.name, 'pending'))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _fake_audio(self) -> str:
+        path = os.path.join(self.tmp.name, 'audio.flac')
+        with open(path, 'wb') as f:
+            f.write(b'fake audio bytes')
+        return path
+
+    def test_add_moves_file_and_keeps_meta(self):
+        original = self._fake_audio()
+        stored = self.queue.add(original, {"profile": PROFILE_CODE, "app": "code"})
+
+        self.assertIsNotNone(stored)
+        self.assertFalse(os.path.exists(original))
+        self.assertTrue(os.path.exists(stored))
+
+        items = self.queue.items()
+        self.assertEqual(len(items), 1)
+        path, meta = items[0]
+        self.assertEqual(meta["profile"], PROFILE_CODE)
+        self.assertIn("queued_at", meta)
+
+    def test_remove_apaga_audio_e_sidecar(self):
+        stored = self.queue.add(self._fake_audio(), {})
+        self.queue.remove(stored)
+        self.assertEqual(self.queue.count(), 0)
+        self.assertFalse(os.path.exists(stored + '.json'))
+
+    def test_add_de_arquivo_inexistente(self):
+        self.assertIsNone(self.queue.add("nao-existe.flac", {}))
+
+    def test_count(self):
+        self.queue.add(self._fake_audio(), {})
+        self.assertEqual(self.queue.count(), 1)
+
+
+class TestAudioWriting(unittest.TestCase):
+    def setUp(self):
+        self.recorder = AudioRecorder(sample_rate=16000)
+        self.written: list[str] = []
+
+    def tearDown(self):
+        for path in self.written:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+    def _one_second_of_tone(self) -> np.ndarray:
+        t = np.linspace(0, 1, 16000, endpoint=False)
+        return (np.sin(2 * np.pi * 220 * t) * 8000).astype(np.int16).reshape(-1, 1)
+
+    def test_flac_e_legivel_e_menor_que_wav(self):
+        audio = self._one_second_of_tone()
+
+        self.recorder.audio_format = "flac"
+        flac_path = self.recorder._write_audio(audio)
+        self.written.append(flac_path)
+        self.assertTrue(flac_path.endswith('.flac'))
+
+        data, rate = sf.read(flac_path)
+        self.assertEqual(rate, 16000)
+        self.assertEqual(len(data), 16000)
+
+        self.recorder.audio_format = "wav"
+        wav_path = self.recorder._write_audio(audio)
+        self.written.append(wav_path)
+        self.assertLess(os.path.getsize(flac_path), os.path.getsize(wav_path))
+
+    def test_formato_invalido_cai_para_wav(self):
+        path = AudioRecorder(audio_format="xyz")._write_audio(self._one_second_of_tone())
+        self.written.append(path)
+        self.assertTrue(path.endswith('.wav'))
+
+    def test_stop_sem_start_nao_quebra(self):
+        self.assertIsNone(AudioRecorder().stop())
+
+    def test_recording_detecta_silencio(self):
+        quieto = Recording(path="x", duration=2.0, rms=SILENCE_RMS / 2, peak=0.001)
+        falando = Recording(path="x", duration=2.0, rms=0.05, peak=0.4)
+        self.assertTrue(quieto.is_silent)
+        self.assertFalse(falando.is_silent)
+
+
+class TestFeedbackCache(unittest.TestCase):
+    def test_reusa_som_do_cache(self):
+        fb = Feedback(sounds_enabled=True, volume=0.2)
+        calls = []
+
+        def builder():
+            calls.append(1)
+            return b'wav'
+
+        fb._get_sound("start", builder)
+        fb._get_sound("start", builder)
+        self.assertEqual(len(calls), 1)
+
+    def test_sons_diferentes_convivem_no_cache(self):
+        """O bug antigo: cada som novo apagava o anterior do cache."""
+        fb = Feedback(sounds_enabled=True, volume=0.2)
+        fb._get_sound("start", lambda: b'a')
+        fb._get_sound("stop", lambda: b'b')
+
+        calls = []
+
+        def builder():
+            calls.append(1)
+            return b'a'
+
+        fb._get_sound("start", builder)
+        self.assertEqual(calls, [])
+
+    def test_mudanca_de_volume_regenera(self):
+        fb = Feedback(sounds_enabled=True, volume=0.2)
+        fb._get_sound("start", lambda: b'baixo')
+        fb.volume = 0.8
+        self.assertEqual(fb._get_sound("start", lambda: b'alto'), b'alto')
+
+
+class TestConfigDefaults(unittest.TestCase):
+    def test_novos_campos_tem_padrao(self):
+        c = Config()
+        self.assertEqual(c.audio_format, "flac")
+        self.assertTrue(c.warm_connection)
+        self.assertTrue(c.paste_guard)
+        self.assertTrue(c.smart_profiles)
+        self.assertTrue(c.window_context)
+        self.assertTrue(c.show_overlay)
+        self.assertEqual(c.history_size, 20)
+        self.assertGreater(c.min_words_post_process, 0)
+
+    def test_dpapi_round_trip(self):
+        secret = "gsk_chave_de_teste_123"
+        self.assertEqual(_dpapi_decrypt(_dpapi_encrypt(secret)), secret)
+
+    def test_provider_defaults_completos(self):
+        for provider, data in PROVIDER_DEFAULTS.items():
+            with self.subTest(provider=provider):
+                for field in ("base_url", "model", "post_model", "key_prefix"):
+                    self.assertIn(field, data)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

@@ -1,0 +1,216 @@
+"""
+VozQMIX - Gerenciamento de configuração.
+Armazena configurações em %APPDATA%/VozQMIX/config.json.
+A API key é criptografada usando Windows DPAPI.
+"""
+
+import json
+import os
+import ctypes
+import ctypes.wintypes
+import base64
+import logging
+from dataclasses import dataclass, field, asdict
+
+from utils import get_appdata_dir
+
+logger = logging.getLogger(__name__)
+
+# Windows DPAPI structures
+_crypt32 = ctypes.windll.crypt32
+_kernel32 = ctypes.windll.kernel32
+
+
+class _DATA_BLOB(ctypes.Structure):
+    _fields_ = [
+        ('cbData', ctypes.wintypes.DWORD),
+        ('pbData', ctypes.POINTER(ctypes.c_byte)),
+    ]
+
+
+def _dpapi_encrypt(data: str) -> str:
+    """Criptografa string usando Windows DPAPI. Retorna base64."""
+    try:
+        encoded = data.encode('utf-8')
+        input_blob = _DATA_BLOB()
+        input_blob.cbData = len(encoded)
+        input_blob.pbData = ctypes.cast(
+            ctypes.create_string_buffer(encoded, len(encoded)),
+            ctypes.POINTER(ctypes.c_byte)
+        )
+        output_blob = _DATA_BLOB()
+
+        if _crypt32.CryptProtectData(
+            ctypes.byref(input_blob), None, None, None, None, 0,
+            ctypes.byref(output_blob)
+        ):
+            encrypted = ctypes.string_at(output_blob.pbData, output_blob.cbData)
+            _kernel32.LocalFree(output_blob.pbData)
+            return base64.b64encode(encrypted).decode('ascii')
+    except Exception as e:
+        logger.warning(f"DPAPI encrypt falhou, armazenando em texto: {e}")
+    return data
+
+
+def _dpapi_decrypt(data: str) -> str:
+    """Descriptografa string usando Windows DPAPI. Aceita base64."""
+    try:
+        encrypted = base64.b64decode(data)
+        input_blob = _DATA_BLOB()
+        input_blob.cbData = len(encrypted)
+        input_blob.pbData = ctypes.cast(
+            ctypes.create_string_buffer(encrypted, len(encrypted)),
+            ctypes.POINTER(ctypes.c_byte)
+        )
+        output_blob = _DATA_BLOB()
+
+        if _crypt32.CryptUnprotectData(
+            ctypes.byref(input_blob), None, None, None, None, 0,
+            ctypes.byref(output_blob)
+        ):
+            decrypted = ctypes.string_at(output_blob.pbData, output_blob.cbData)
+            _kernel32.LocalFree(output_blob.pbData)
+            return decrypted.decode('utf-8')
+    except Exception as e:
+        logger.warning(f"DPAPI decrypt falhou, tentando texto puro: {e}")
+    return data
+
+
+PROVIDER_DEFAULTS = {
+    "groq": {
+        "base_url": "https://api.groq.com/openai/v1",
+        "model": "whisper-large-v3-turbo",
+        # llama-3.3-70b-versatile segue instruções muito melhor que o 8b,
+        # evitando alucinações onde o modelo responde ao texto em vez de só limpá-lo.
+        "post_model": "llama-3.3-70b-versatile",
+        "key_prefix": "gsk_",
+    },
+    "openai": {
+        "base_url": "https://api.openai.com/v1",
+        "model": "gpt-4o-mini-transcribe",
+        "post_model": "gpt-4.1-nano",
+        "key_prefix": "sk-",
+    },
+}
+
+
+@dataclass
+class Config:
+    api_key: str = ""
+    provider: str = "groq"  # "groq" ou "openai"
+    model: str = "whisper-large-v3-turbo"
+    language: str = "pt"  # Fixo: Português do Brasil
+    # ctrl+alt é o default seguro: não conflita com navegador e não bloqueia
+    # teclas essenciais como AltGr (right alt em teclados ABNT).
+    hotkey: str = "ctrl+alt"
+    mode: str = "hold"  # "hold" ou "toggle"
+    # Supressão desligada por padrão — evita risco de travar teclas importantes.
+    # Usuário pode ativar nas configurações se quiser (só para F9-F12 e similares).
+    suppress_hotkey: bool = False
+    sample_rate: int = 16000
+    channels: int = 1
+    feedback_sounds: bool = True
+    feedback_volume: float = 0.20  # 0.0 = mudo, 1.0 = forte. Default discreto.
+    max_recording_seconds: int = 300
+    input_device: int | None = None
+    autostart: bool = False
+    dictionary: list[str] = field(default_factory=list)  # Palavras personalizadas
+    # Pontuação automática LIGADA por padrão — pós-processa com llama-3.3-70b
+    # (prompt blindado contra alucinação). Resultado MUITO melhor.
+    post_process: bool = True
+    post_process_model: str = ""  # Modelo LLM; vazio = usa default do provider
+
+    # ── Velocidade ──────────────────────────────────────────────────────
+    # FLAC é lossless e ocupa ~metade de um WAV 16 kHz: upload bem mais rápido.
+    audio_format: str = "flac"
+    # Aquece a conexão TLS assim que a gravação começa, para o handshake não
+    # acontecer depois, com o áudio já pronto na mão.
+    warm_connection: bool = True
+    # Ditados curtos já vêm bem pontuados do Whisper: pular o LLM economiza
+    # uma viagem de rede inteira no caso mais comum.
+    min_words_post_process: int = 12
+    # Tentativas extras em erros transitórios (rede instável, 429, 5xx).
+    retry_attempts: int = 2
+
+    # ── Rede de segurança ───────────────────────────────────────────────
+    history_size: int = 20      # 0 desliga o histórico (nada vai para o disco)
+    # Só cola se a janela ainda for a mesma de quando a fala começou; caso
+    # contrário deixa no clipboard e avisa, em vez de despejar no app errado.
+    paste_guard: bool = True
+
+    # ── Contexto ────────────────────────────────────────────────────────
+    # Ajusta a formatação ao app em foco (código, chat, e-mail, documento).
+    smart_profiles: bool = True
+    # Manda o título da janela como contexto do Whisper (nomes próprios/jargão).
+    window_context: bool = True
+
+    # ── Interface ───────────────────────────────────────────────────────
+    show_overlay: bool = True   # HUD flutuante com tempo e nível do microfone
+
+    _config_path: str = field(default="", init=False, repr=False)
+
+    def __post_init__(self):
+        self._config_path = os.path.join(get_appdata_dir(), 'config.json')
+
+    def save(self):
+        """Salva configuração em arquivo JSON."""
+        data = asdict(self)
+        data.pop('_config_path', None)
+        # Criptografa a API key antes de salvar
+        if data.get('api_key'):
+            data['api_key_encrypted'] = _dpapi_encrypt(data['api_key'])
+            data['api_key'] = ""
+        try:
+            with open(self._config_path, 'w', encoding='utf-8') as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+            logger.info("Configuração salva com sucesso.")
+        except Exception as e:
+            logger.error(f"Erro ao salvar configuração: {e}")
+
+    @classmethod
+    def load(cls) -> 'Config':
+        """Carrega configuração do arquivo JSON."""
+        config = cls()
+        if not os.path.exists(config._config_path):
+            logger.info("Arquivo de configuração não encontrado, usando padrões.")
+            return config
+
+        had_provider_field = False
+        try:
+            with open(config._config_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+
+            had_provider_field = 'provider' in data
+
+            encrypted_key = data.pop('api_key_encrypted', '')
+            if encrypted_key:
+                config.api_key = _dpapi_decrypt(encrypted_key)
+            elif data.get('api_key'):
+                config.api_key = data['api_key']
+
+            for key, value in data.items():
+                if key in ('api_key', '_config_path'):
+                    continue
+                if hasattr(config, key):
+                    setattr(config, key, value)
+
+            # Migração: config antigo (sem campo 'provider') era OpenAI-only.
+            # Detecta pelo prefixo da chave para não quebrar usuários existentes.
+            if not had_provider_field and config.api_key:
+                if config.api_key.startswith("sk-"):
+                    config.provider = "openai"
+                    if config.model == "whisper-large-v3-turbo":
+                        config.model = "gpt-4o-mini-transcribe"
+                    logger.info("Migração: detectado provider=openai pela chave.")
+                elif config.api_key.startswith("gsk_"):
+                    config.provider = "groq"
+                    logger.info("Migração: detectado provider=groq pela chave.")
+
+            logger.info(
+                f"Configuração carregada (provider={config.provider}, "
+                f"model={config.model})."
+            )
+        except Exception as e:
+            logger.error(f"Erro ao carregar configuração: {e}")
+
+        return config

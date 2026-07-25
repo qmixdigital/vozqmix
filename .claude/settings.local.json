@@ -1,0 +1,19 @@
+{
+  "permissions": {
+    "allow": [
+      "WebFetch(domain:wisprflow.ai)",
+      "Bash(pip install:*)",
+      "Bash(python generate_icons.py:*)",
+      "Bash(python:*)",
+      "Bash(tasklist:*)",
+      "Bash(findstr:*)",
+      "Bash(dir:*)",
+      "Bash(taskkill:*)",
+      "Bash(pyinstaller:*)",
+      "Bash(start \"\" \"dist/VozQMIX.exe\")",
+      "Bash(explorer \"c:\\\\Users\\\\User\\\\Documents\\\\Ferramenta de transcrição com IA\\\\dist\")",
+      "Bash(start:*)",
+      "Bash(pip show:*)"
+    ]
+  }
+}
