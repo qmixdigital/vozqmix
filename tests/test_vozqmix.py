@@ -7,6 +7,7 @@ Nada aqui toca no %APPDATA% real: histórico e fila de pendentes recebem
 diretórios temporários.
 """
 
+import logging
 import os
 import sys
 import tempfile
@@ -23,7 +24,9 @@ from feedback import Feedback  # noqa: E402
 from history import History  # noqa: E402
 from pending import PendingQueue  # noqa: E402
 from transcriber import Transcriber  # noqa: E402
-from utils import friendly_error, is_transient  # noqa: E402
+from utils import (  # noqa: E402
+    _SharedRotatingFileHandler, friendly_error, is_transient,
+)
 from window_context import (  # noqa: E402
     PROFILE_CHAT, PROFILE_CODE, PROFILE_DEFAULT, PROFILE_EMAIL,
     WindowInfo, resolve_profile,
@@ -215,6 +218,20 @@ class TestHistory(unittest.TestCase):
         self.assertEqual(h.items(), [])
         self.assertFalse(os.path.exists(self.path))
 
+    def test_add_devolve_entrada_e_mark_pasted_persiste(self):
+        """O texto é salvo antes da colagem; o resultado é atualizado depois."""
+        h = History(max_items=5, path=self.path)
+        entry = h.add("texto salvo antes de colar", pasted=False)
+        self.assertIsNotNone(entry)
+        self.assertFalse(h.latest().pasted)
+
+        h.mark_pasted(entry, True)
+        self.assertTrue(History(max_items=5, path=self.path).latest().pasted)
+
+    def test_mark_pasted_com_none_nao_quebra(self):
+        h = History(max_items=0, path=self.path)
+        h.mark_pasted(h.add("ignorado"), True)  # add devolve None
+
     def test_preview_marca_nao_colado(self):
         h = History(max_items=5, path=self.path)
         h.add("texto que ficou no clipboard", pasted=False)
@@ -349,6 +366,50 @@ class TestFeedbackCache(unittest.TestCase):
         fb._get_sound("start", lambda: b'baixo')
         fb.volume = 0.8
         self.assertEqual(fb._get_sound("start", lambda: b'alto'), b'alto')
+
+
+class TestLogRotation(unittest.TestCase):
+    """Rotação do log não pode perder mensagens quando o arquivo está travado
+    por outra instância do app (acontece ao abrir o VozQMIX duas vezes)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        logging.getLogger('vqx_test_rot').handlers.clear()
+        self.tmp.cleanup()
+
+    def _log_lines(self, path, handler_name, locked: bool):
+        handler = _SharedRotatingFileHandler(
+            path, maxBytes=200, backupCount=2, encoding='utf-8'
+        )
+        log = logging.getLogger(handler_name)
+        log.setLevel(logging.INFO)
+        log.addHandler(handler)
+
+        locker = open(path, 'a', encoding='utf-8') if locked else None
+        try:
+            for i in range(40):
+                log.info(f"linha {i} com texto suficiente para forcar rotacao")
+            handler.flush()
+        finally:
+            if locker:
+                locker.close()
+            log.removeHandler(handler)
+            handler.close()
+
+        with open(path, encoding='utf-8') as f:
+            return f.read()
+
+    def test_continua_logando_com_arquivo_travado(self):
+        path = os.path.join(self.tmp.name, 'travado.log')
+        content = self._log_lines(path, 'vqx_test_rot', locked=True)
+        self.assertIn("linha 39", content)
+
+    def test_rotaciona_normalmente_quando_livre(self):
+        path = os.path.join(self.tmp.name, 'livre.log')
+        self._log_lines(path, 'vqx_test_rot2', locked=False)
+        self.assertTrue(os.path.exists(path + '.1'))
 
 
 class TestConfigDefaults(unittest.TestCase):

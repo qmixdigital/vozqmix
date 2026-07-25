@@ -41,6 +41,17 @@ class UiBridge:
         if not self._running:
             return
 
+        # Reagenda ANTES de drenar: uma tarefa pode abrir um diálogo modal
+        # (wait_window entra num laço de eventos aninhado e só retorna quando
+        # a janela fecha). Se o reagendamento ficasse no fim, a fila congelaria
+        # enquanto as Configurações estivessem abertas — e o HUD junto.
+        try:
+            self._root.after(self._interval, self._poll)
+        except Exception:
+            # Root destruído: nada mais a fazer.
+            self._running = False
+            return
+
         while True:
             try:
                 fn, args, kwargs = self._queue.get_nowait()
@@ -50,9 +61,3 @@ class UiBridge:
                 fn(*args, **kwargs)
             except Exception as e:
                 logger.exception(f"Erro em tarefa de interface: {e}")
-
-        try:
-            self._root.after(self._interval, self._poll)
-        except Exception:
-            # Root destruído: nada mais a fazer.
-            self._running = False

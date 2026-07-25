@@ -67,6 +67,33 @@ def release_single_instance():
         _mutex_handle = None
 
 
+class _SharedRotatingFileHandler(RotatingFileHandler):
+    """
+    RotatingFileHandler que não perde mensagens quando outro processo está
+    com o arquivo aberto.
+
+    No Windows, o rename da rotação falha se outra instância do VozQMIX
+    segura o log (acontece sempre que o app é aberto duas vezes). O
+    handler padrão descarta o registro em silêncio; aqui apenas seguimos
+    escrevendo no arquivo atual e tentamos rotacionar de novo depois.
+    """
+
+    def doRollover(self):
+        try:
+            super().doRollover()
+        except OSError:
+            # Arquivo travado por outro processo: mantém o stream aberto e
+            # continua logando (o tamanho volta a ser checado no próximo emit).
+            if self.stream is None:
+                self.stream = self._open()
+
+    def shouldRollover(self, record):
+        try:
+            return super().shouldRollover(record)
+        except Exception:
+            return False
+
+
 def setup_logging(debug: bool = False):
     """
     Configura o sistema de logging com rotação — o log antigo crescia
@@ -79,7 +106,7 @@ def setup_logging(debug: bool = False):
     level = logging.DEBUG if debug else logging.INFO
 
     handlers: list[logging.Handler] = [
-        RotatingFileHandler(
+        _SharedRotatingFileHandler(
             log_file, maxBytes=1_000_000, backupCount=3, encoding='utf-8'
         ),
     ]

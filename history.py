@@ -85,10 +85,13 @@ class History:
             logger.warning(f"Falha ao salvar histórico: {e}")
 
     def add(self, text: str, app: str = "", profile: str = "",
-            pasted: bool = True):
-        """Registra uma transcrição no topo da lista."""
+            pasted: bool = True) -> HistoryEntry | None:
+        """
+        Registra uma transcrição no topo da lista e devolve a entrada criada.
+        Chamado ANTES da colagem: se o clipboard falhar, o texto já está salvo.
+        """
         if not text or self.max_items <= 0:
-            return
+            return None
         entry = HistoryEntry(
             text=text,
             timestamp=datetime.now().isoformat(timespec='seconds'),
@@ -99,6 +102,15 @@ class History:
         with self._lock:
             self._entries.insert(0, entry)
             del self._entries[self.max_items:]
+            self._save()
+        return entry
+
+    def mark_pasted(self, entry: HistoryEntry | None, pasted: bool = True):
+        """Atualiza o resultado da colagem de uma entrada já registrada."""
+        if entry is None:
+            return
+        with self._lock:
+            entry.pasted = pasted
             self._save()
 
     def items(self) -> list[HistoryEntry]:

@@ -79,6 +79,7 @@ class AppController:
         self._capture_window: WindowInfo = EMPTY_WINDOW
         self._capture_profile: str = PROFILE_DEFAULT
         self._quitting = False
+        self._settings_open = False
 
     # ── Inicialização ───────────────────────────────────────────────────
     def run(self):
@@ -261,11 +262,34 @@ class AppController:
         profile = self._capture_profile
 
         try:
-            text = self.transcriber.transcribe(
-                recording.path,
-                window_title=window.clean_title,
-                profile=profile,
-            )
+            try:
+                text = self.transcriber.transcribe(
+                    recording.path,
+                    window_title=window.clean_title,
+                    profile=profile,
+                )
+            except Exception as e:
+                # Só falhas de ENVIO chegam aqui — um erro na entrega não pode
+                # ser confundido com "sem internet" nem reenfileirar o áudio.
+                message = friendly_error(e)
+                logger.error(f"Erro na transcrição: {e}")
+
+                if is_transient(e):
+                    # A gravação não pode morrer junto com a falha de rede.
+                    self.pending.add(recording.path, {
+                        "window_title": window.clean_title,
+                        "app": window.app_name,
+                        "profile": profile,
+                    })
+                    if self.tray:
+                        self.tray.refresh()
+                else:
+                    self._discard(recording.path)
+
+                self.feedback.error_sound()
+                self._post_ui(self.overlay.flash_error, message)
+                self._notify(message)
+                return
 
             self._discard(recording.path)
 
@@ -274,30 +298,18 @@ class AppController:
                 self._post_ui(self.overlay.flash_error, "Nada foi reconhecido")
                 return
 
-            self._deliver(text, window, profile)
+            try:
+                self._deliver(text, window, profile)
+            except Exception as e:
+                logger.exception(f"Erro ao entregar o texto: {e}")
+                self.feedback.error_sound()
+                self._post_ui(
+                    self.overlay.flash_error,
+                    "Falha ao colar — texto está no histórico",
+                )
 
             if self.pending.count():
                 self._flush_pending_async(delay=0.5)
-
-        except Exception as e:
-            message = friendly_error(e)
-            logger.error(f"Erro na transcrição: {e}")
-
-            if is_transient(e):
-                # A gravação não pode morrer junto com a falha de rede.
-                self.pending.add(recording.path, {
-                    "window_title": window.clean_title,
-                    "app": window.app_name,
-                    "profile": profile,
-                })
-                if self.tray:
-                    self.tray.refresh()
-            else:
-                self._discard(recording.path)
-
-            self.feedback.error_sound()
-            self._post_ui(self.overlay.flash_error, message)
-            self._notify(message)
         finally:
             self._finish_idle()
 
@@ -305,37 +317,39 @@ class AppController:
         """Cola o texto — ou, se a janela mudou, guarda no clipboard."""
         chars = len(text)
 
+        # Histórico ANTES de mexer no clipboard: qualquer coisa que dê errado
+        # daqui para a frente já encontra o texto salvo.
+        entry = self.history.add(
+            text, app=window.app_name, profile=profile, pasted=False
+        )
+        if self.tray:
+            self.tray.refresh()
+
         if self.config.paste_guard and not is_still_focused(window):
             logger.warning(
                 "Janela mudou durante a transcrição: texto vai para o clipboard."
             )
             self.injector.copy(text)
-            self.history.add(
-                text, app=window.app_name, profile=profile, pasted=False
-            )
             self.feedback.error_sound()
             self._post_ui(self.overlay.flash_copied, chars)
             self._notify(
                 "A janela mudou — texto copiado para a área de transferência."
             )
-        else:
-            pasted = self.injector.paste(text)
-            self.history.add(
-                text, app=window.app_name, profile=profile, pasted=pasted
-            )
-            if pasted:
-                self.feedback.transcription_done()
-                self._post_ui(self.overlay.flash_done, chars)
-                logger.info(f"Texto transcrito e colado: {chars} chars")
-            else:
-                self.feedback.error_sound()
-                self._post_ui(
-                    self.overlay.flash_error,
-                    "Não consegui colar — texto está no histórico",
-                )
+            return
 
-        if self.tray:
-            self.tray.refresh()
+        pasted = self.injector.paste(text)
+        self.history.mark_pasted(entry, pasted)
+
+        if pasted:
+            self.feedback.transcription_done()
+            self._post_ui(self.overlay.flash_done, chars)
+            logger.info(f"Texto transcrito e colado: {chars} chars")
+        else:
+            self.feedback.error_sound()
+            self._post_ui(
+                self.overlay.flash_error,
+                "Não consegui colar — texto está no histórico",
+            )
 
     # ── Fila de pendentes ───────────────────────────────────────────────
     def _flush_pending_async(self, delay: float = 0.0):
@@ -411,6 +425,12 @@ class AppController:
     # ── Configurações ───────────────────────────────────────────────────
     def _show_settings(self):
         """Abre o diálogo de configurações (sempre na thread principal)."""
+        # O menu da bandeja não é Tk, então o grab_set do diálogo não impede
+        # um segundo clique em "Configurações" — este guard impede.
+        if self._settings_open:
+            logger.debug("Configurações já estão abertas.")
+            return
+
         try:
             devices = AudioRecorder.list_devices()
         except Exception:
@@ -426,7 +446,12 @@ class AppController:
             pending_count=self.pending.count(),
             on_retry_pending=lambda: self._flush_pending_async(delay=0.0),
         )
-        dialog.show()
+
+        self._settings_open = True
+        try:
+            dialog.show()
+        finally:
+            self._settings_open = False
 
     def _apply_settings(self, new_config: Config):
         """Aplica em tempo real tudo o que mudou nas configurações."""
