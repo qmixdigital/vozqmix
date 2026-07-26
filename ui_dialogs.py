@@ -60,9 +60,15 @@ PROVIDER_SIGNUP_URL = {
     "openai": "https://platform.openai.com/api-keys",
 }
 
+# O primeiro da lista é o recomendado (vira o default ao trocar de provedor).
 PROVIDER_MODELS = {
-    "groq": ["whisper-large-v3-turbo", "whisper-large-v3"],
+    "groq": ["whisper-large-v3", "whisper-large-v3-turbo"],
     "openai": ["gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1"],
+}
+
+MODEL_HINTS = {
+    "whisper-large-v3": "mais preciso — recomendado",
+    "whisper-large-v3-turbo": "mais rápido, erra mais em palavras curtas",
 }
 
 MAX_DURATION_CHOICES = {
@@ -506,7 +512,16 @@ class SettingsDialog:
             values=PROVIDER_MODELS.get(self.config.provider, []),
             state="readonly", font=("Segoe UI", 10)
         )
-        self.model_combo.pack(fill='x', ipady=3, pady=(0, 10))
+        self.model_combo.pack(fill='x', ipady=3, pady=(0, 2))
+        self.model_combo.bind("<<ComboboxSelected>>", self._on_model_change)
+
+        self.model_hint_var = tk.StringVar(
+            value=MODEL_HINTS.get(self.config.model, "")
+        )
+        tk.Label(
+            sec, textvariable=self.model_hint_var,
+            font=("Segoe UI", 9), fg=TEXT_MUTED, bg=SURFACE, anchor='w',
+        ).pack(fill='x', pady=(0, 10))
 
         self.post_var = tk.BooleanVar(value=self.config.post_process)
         _checkbutton(
@@ -872,6 +887,10 @@ class SettingsDialog:
         self.model_combo.configure(values=models)
         if self.model_var.get() not in models:
             self.model_var.set(PROVIDER_DEFAULTS[provider]["model"])
+        self._on_model_change()
+
+    def _on_model_change(self, _event=None):
+        self.model_hint_var.set(MODEL_HINTS.get(self.model_var.get(), ""))
 
     def _add_word(self):
         word = self.new_word_var.get().strip()

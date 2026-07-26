@@ -79,7 +79,12 @@ def _dpapi_decrypt(data: str) -> str:
 PROVIDER_DEFAULTS = {
     "groq": {
         "base_url": "https://api.groq.com/openai/v1",
-        "model": "whisper-large-v3-turbo",
+        # large-v3 (não o turbo) é o padrão: o turbo é a variante destilada,
+        # mais rápida na inferência mas com mais erro em palavras curtas do
+        # português (e/é, versão/conversão). Como o tempo de resposta é
+        # dominado por rede e fila, a troca custa pouco e acerta mais.
+        "model": "whisper-large-v3",
+        "turbo_model": "whisper-large-v3-turbo",
         # llama-3.3-70b-versatile segue instruções muito melhor que o 8b,
         # evitando alucinações onde o modelo responde ao texto em vez de só limpá-lo.
         "post_model": "llama-3.3-70b-versatile",
@@ -98,7 +103,7 @@ PROVIDER_DEFAULTS = {
 class Config:
     api_key: str = ""
     provider: str = "groq"  # "groq" ou "openai"
-    model: str = "whisper-large-v3-turbo"
+    model: str = "whisper-large-v3"
     language: str = "pt"  # Fixo: Português do Brasil
     # ctrl+alt é o default seguro: não conflita com navegador e não bloqueia
     # teclas essenciais como AltGr (right alt em teclados ABNT).
@@ -199,8 +204,11 @@ class Config:
             if not had_provider_field and config.api_key:
                 if config.api_key.startswith("sk-"):
                     config.provider = "openai"
-                    if config.model == "whisper-large-v3-turbo":
-                        config.model = "gpt-4o-mini-transcribe"
+                    # Modelo ainda é um default do Groq (nunca escolhido pelo
+                    # usuário): troca pelo equivalente da OpenAI.
+                    if config.model in ("whisper-large-v3",
+                                        "whisper-large-v3-turbo"):
+                        config.model = PROVIDER_DEFAULTS["openai"]["model"]
                     logger.info("Migração: detectado provider=openai pela chave.")
                 elif config.api_key.startswith("gsk_"):
                     config.provider = "groq"

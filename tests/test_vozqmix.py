@@ -442,6 +442,17 @@ class TestConfigDefaults(unittest.TestCase):
                 for field in ("base_url", "model", "post_model", "key_prefix"):
                     self.assertIn(field, data)
 
+    def test_modelo_padrao_e_o_mais_preciso(self):
+        """O turbo erra mais em palavra curta do português; o padrão é o large-v3."""
+        self.assertEqual(Config().model, "whisper-large-v3")
+        self.assertEqual(PROVIDER_DEFAULTS["groq"]["model"], "whisper-large-v3")
+
+    def test_dropdown_lista_o_recomendado_primeiro(self):
+        from ui_dialogs import MODEL_HINTS, PROVIDER_MODELS
+        self.assertEqual(PROVIDER_MODELS["groq"][0], "whisper-large-v3")
+        for model in PROVIDER_MODELS["groq"]:
+            self.assertIn(model, MODEL_HINTS)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
