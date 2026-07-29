@@ -474,8 +474,10 @@ class AppController:
         )
 
         self._settings_open = True
+        logger.info("Abrindo as Configurações...")
         try:
             dialog.show()
+            logger.info("Configurações fechadas.")
         finally:
             self._settings_open = False
 

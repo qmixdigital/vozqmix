@@ -193,6 +193,42 @@ def _center(win, width: int, height: int):
     win.geometry(f"{width}x{height}+{x}+{y}")
 
 
+def _attach_to_master(win, master):
+    """
+    Prende o diálogo ao mestre sem desaparecer.
+
+    `transient()` faz a janela ACOMPANHAR O ESTADO do mestre. O root do app é
+    escondido de propósito (existe só para hospedar o HUD e os diálogos), e
+    com isso o Tk marcava o diálogo como withdrawn logo depois de criá-lo: a
+    janela abria e sumia na mesma hora, sem erro nenhum no log.
+
+    Só usamos transient quando o mestre está de fato visível.
+    """
+    try:
+        if master is not None and master.winfo_viewable():
+            win.transient(master)
+    except Exception as e:
+        logger.debug(f"transient() ignorado: {e}")
+
+    try:
+        win.grab_set()
+    except Exception as e:
+        logger.debug(f"grab_set() falhou: {e}")
+
+    win.update_idletasks()
+
+    # Rede de segurança: se ainda assim a janela não estiver visível, força.
+    try:
+        if not win.winfo_viewable():
+            logger.warning("Diálogo nasceu escondido; forçando a exibição.")
+            win.deiconify()
+    except Exception as e:
+        logger.debug(f"deiconify() falhou: {e}")
+
+    win.lift()
+    win.focus_force()
+
+
 class SetupDialog:
     """Diálogo de configuração inicial — provider + API key."""
 
@@ -305,8 +341,7 @@ class SetupDialog:
         ).pack(side='left', padx=6)
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.root.transient(self.master)
-        self.root.grab_set()
+        _attach_to_master(self.root, self.master)
         self.key_entry.focus_set()
         self.master.wait_window(self.root)
 
@@ -411,9 +446,6 @@ class SettingsDialog:
         self.root.resizable(True, True)
         self.root.configure(bg=BG)
 
-        self.root.transient(self.master)
-        self.root.grab_set()
-
         # Header com logo QMIX
         header = tk.Frame(self.root, bg=BG)
         header.pack(fill='x', pady=(18, 14))
@@ -468,6 +500,11 @@ class SettingsDialog:
         self._build_audio_section(scroll_frame)
         self._build_behavior_section(scroll_frame)
         self._build_dictionary_section(scroll_frame)
+
+        # Só depois de montar tudo: prende ao mestre, garante visibilidade e
+        # dá foco. Antes isso era feito no início com transient() puro, e a
+        # janela sumia sozinha quando o mestre estava escondido.
+        _attach_to_master(self.root, self.master)
 
         self.master.wait_window(self.root)
 

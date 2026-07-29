@@ -523,6 +523,80 @@ class TestClipboardSafety(unittest.TestCase):
         self.assertEqual(aberturas["n"], 0)
 
 
+class TestDialogVisibility(unittest.TestCase):
+    """
+    Guarda de regressão do bug de 29/07/2026: as Configurações abriam e
+    fechavam na mesma hora.
+
+    Causa: o root do app é escondido (withdraw) e os diálogos eram marcados
+    com transient() nele. Pela regra do Tk, janela transient acompanha o
+    estado do mestre — mestre escondido, filha escondida.
+
+    O teste anterior não pegou isso porque acionava os botões por código,
+    sem nunca perguntar se a janela estava de fato na tela. Agora pergunta:
+    winfo_viewable() é o que diz se ela apareceu.
+    """
+
+    def setUp(self):
+        import tkinter as tk
+        self.tk = tk
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = tk.Tk()
+        self.root.withdraw()      # exatamente como o app roda
+
+    def tearDown(self):
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+        self.tmp.cleanup()
+
+    def _config(self):
+        cfg = Config()
+        cfg._config_path = os.path.join(self.tmp.name, 'config.json')
+        cfg.api_key = "gsk_teste"
+        return cfg
+
+    def _medir(self, dialog):
+        """Abre o diálogo, mede a visibilidade e fecha."""
+        medido = {}
+
+        def checar():
+            win = getattr(dialog, 'root', None)
+            if win is None:
+                medido['erro'] = "diálogo não criou janela"
+                return
+            medido['viewable'] = win.winfo_viewable()
+            medido['state'] = win.state()
+            win.destroy()
+
+        self.root.after(400, checar)
+        dialog.show()
+        return medido
+
+    def test_configuracoes_aparecem_na_tela(self):
+        from ui_dialogs import SettingsDialog
+        dialog = SettingsDialog(
+            master=self.root, config=self._config(),
+            audio_devices=[(0, "Microfone de teste")],
+        )
+        medido = self._medir(dialog)
+        self.assertNotIn('erro', medido)
+        self.assertEqual(medido.get('state'), 'normal',
+                         "a janela não pode nascer withdrawn")
+        self.assertEqual(medido.get('viewable'), 1,
+                         "as Configurações precisam aparecer na tela")
+
+    def test_setup_inicial_aparece_na_tela(self):
+        """Sem isto, uma instalação nova não conseguiria digitar a chave."""
+        from ui_dialogs import SetupDialog
+        dialog = SetupDialog(master=self.root)
+        medido = self._medir(dialog)
+        self.assertNotIn('erro', medido)
+        self.assertEqual(medido.get('state'), 'normal')
+        self.assertEqual(medido.get('viewable'), 1)
+
+
 class TestConfigDefaults(unittest.TestCase):
     def test_novos_campos_tem_padrao(self):
         c = Config()
