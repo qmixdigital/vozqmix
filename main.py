@@ -24,7 +24,7 @@ import tkinter as tk
 
 from utils import (
     setup_logging, acquire_single_instance, release_single_instance,
-    friendly_error, is_transient,
+    enable_crash_report, friendly_error, is_transient,
 )
 from config import Config
 from audio_recorder import AudioRecorder, Recording
@@ -62,7 +62,10 @@ class AppController:
             audio_format=self.config.audio_format,
         )
         self.transcriber: Transcriber | None = None
-        self.injector = TextInjector()
+        self.injector = TextInjector(
+            preserve_all_formats=self.config.preserve_clipboard,
+            trace=self.config.trace_delivery,
+        )
         self.feedback = Feedback(
             sounds_enabled=self.config.feedback_sounds,
             volume=self.config.feedback_volume,
@@ -317,17 +320,31 @@ class AppController:
         finally:
             self._finish_idle()
 
+    def _trace(self, mensagem: str):
+        """
+        Rastro passo a passo da entrega.
+
+        Existe por causa dos crashes de heap de 26–29/07/2026, que matam o
+        processo sem traceback: com isto, a última linha gravada no log
+        aponta exatamente qual passo estava em execução.
+        """
+        if self.config.trace_delivery:
+            logger.info(f"[entrega] {mensagem}")
+
     def _deliver(self, text: str, window: WindowInfo, profile: str):
         """Cola o texto — ou, se a janela mudou, guarda no clipboard."""
         chars = len(text)
+        self._trace(f"A inicio ({chars} chars, app={window.app_name})")
 
         # Histórico ANTES de mexer no clipboard: qualquer coisa que dê errado
         # daqui para a frente já encontra o texto salvo.
         entry = self.history.add(
             text, app=window.app_name, profile=profile, pasted=False
         )
+        self._trace("B historico gravado")
         if self.tray:
             self.tray.refresh()
+        self._trace("C menu da bandeja atualizado")
 
         if self.config.paste_guard and not is_still_focused(window):
             logger.warning(
@@ -341,12 +358,17 @@ class AppController:
             )
             return
 
+        self._trace("D foco conferido, chamando a colagem")
         pasted = self.injector.paste(text)
+        self._trace(f"E colagem retornou {pasted}")
         self.history.mark_pasted(entry, pasted)
+        self._trace("F historico marcado")
 
         if pasted:
             self.feedback.transcription_done()
+            self._trace("G som de conclusao disparado")
             self._post_ui(self.overlay.flash_done, chars)
+            self._trace("H HUD avisado")
             logger.info(f"Texto transcrito e colado: {chars} chars")
         else:
             self.feedback.error_sound()
@@ -640,6 +662,7 @@ def main():
     """Ponto de entrada principal."""
     debug = "--debug" in sys.argv
     setup_logging(debug=debug)
+    enable_crash_report()
 
     logger.info("=" * 50)
     logger.info("VozQMIX iniciando...")

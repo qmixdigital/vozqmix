@@ -120,6 +120,35 @@ def setup_logging(debug: bool = False):
     )
 
 
+_crash_file = None
+
+
+def enable_crash_report():
+    """
+    Liga o faulthandler apontando para %APPDATA%/VozQMIX/crash.log.
+
+    Crash nativo mata o processo sem passar pelo `except` do Python. Se a
+    falha vier por um sinal que o faulthandler alcança (SIGSEGV, SIGABRT),
+    ele grava a pilha Python de TODAS as threads no arquivo — que é o que
+    falta para localizar a corrupção de heap investigada em 29/07/2026.
+    """
+    global _crash_file
+    try:
+        import faulthandler
+        from datetime import datetime
+
+        path = os.path.join(get_appdata_dir(), 'crash.log')
+        _crash_file = open(path, 'a', buffering=1, encoding='utf-8')
+        _crash_file.write(
+            f"\n=== sessão iniciada {datetime.now().isoformat(timespec='seconds')} "
+            f"pid={os.getpid()} ===\n"
+        )
+        faulthandler.enable(file=_crash_file, all_threads=True)
+        logger.info(f"Relatório de crash ativo: {path}")
+    except Exception as e:
+        logger.warning(f"Não foi possível ligar o relatório de crash: {e}")
+
+
 def friendly_error(error: Exception | str) -> str:
     """Traduz exceções da API em mensagens curtas em português."""
     msg = str(error)

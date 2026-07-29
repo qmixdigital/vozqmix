@@ -12,6 +12,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 import soundfile as sf
@@ -23,6 +24,8 @@ from config import Config, PROVIDER_DEFAULTS, _dpapi_decrypt, _dpapi_encrypt  # 
 from feedback import Feedback  # noqa: E402
 from history import History  # noqa: E402
 from pending import PendingQueue  # noqa: E402
+import text_injector  # noqa: E402
+from text_injector import CF_UNICODETEXT, TextInjector  # noqa: E402
 from transcriber import Transcriber  # noqa: E402
 from utils import (  # noqa: E402
     _SharedRotatingFileHandler, friendly_error, is_transient,
@@ -418,6 +421,106 @@ class TestLogRotation(unittest.TestCase):
         path = os.path.join(self.tmp.name, 'livre.log')
         self._log_lines(path, 'vqx_test_rot2', locked=False)
         self.assertTrue(os.path.exists(path + '.1'))
+
+
+class TestClipboardSafety(unittest.TestCase):
+    """
+    Guarda de regressão da investigação de 29/07/2026.
+
+    Enumerar todos os formatos da área de transferência e tratar cada handle
+    como HGLOBAL é uso indevido da API do Windows: CF_BITMAP, CF_PALETTE e
+    CF_ENHMETAFILE devolvem handles do GDI, e pedir formatos derivados no
+    meio da enumeração muda a área de transferência durante a própria
+    iteração. Estes testes provam qual caminho cada modo percorre, sem
+    tocar na área de transferência real.
+    """
+
+    def _fakes(self, injector):
+        """Substitui as chamadas Win32 por dublês que registram o uso."""
+        chamadas = {"enum": 0, "formatos_pedidos": [], "disponivel": 0}
+
+        def fake_is_available(fmt):
+            chamadas["disponivel"] += 1
+            return 1
+
+        def fake_open(_hwnd):
+            return 1
+
+        def fake_enum(fmt):
+            chamadas["enum"] += 1
+            return 13 if fmt == 0 else 0  # devolve CF_UNICODETEXT e encerra
+
+        def fake_get_data(fmt):
+            chamadas["formatos_pedidos"].append(fmt)
+            return 4242  # handle de mentira
+
+        patches = [
+            mock.patch.object(text_injector.user32, 'IsClipboardFormatAvailable',
+                              side_effect=fake_is_available),
+            mock.patch.object(text_injector.user32, 'OpenClipboard',
+                              side_effect=fake_open),
+            mock.patch.object(text_injector.user32, 'CloseClipboard',
+                              return_value=1),
+            mock.patch.object(text_injector.user32, 'EnumClipboardFormats',
+                              side_effect=fake_enum),
+            mock.patch.object(text_injector.user32, 'GetClipboardData',
+                              side_effect=fake_get_data),
+            mock.patch.object(text_injector.kernel32, 'GlobalSize',
+                              return_value=10),
+            mock.patch.object(text_injector.kernel32, 'GlobalLock',
+                              return_value=0),  # 0 encerra sem ler memória
+            mock.patch.object(text_injector.kernel32, 'GlobalUnlock',
+                              return_value=1),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return chamadas
+
+    def test_modo_seguro_nao_enumera_formatos(self):
+        injector = TextInjector(preserve_all_formats=False)
+        chamadas = self._fakes(injector)
+
+        injector._snapshot_clipboard()
+
+        self.assertEqual(chamadas["enum"], 0,
+                         "modo seguro não pode enumerar formatos")
+        self.assertEqual(chamadas["formatos_pedidos"], [CF_UNICODETEXT],
+                         "modo seguro deve pedir só o texto")
+        self.assertGreater(chamadas["disponivel"], 0,
+                           "deve perguntar antes com IsClipboardFormatAvailable")
+
+    def test_modo_completo_enumera(self):
+        injector = TextInjector(preserve_all_formats=True)
+        chamadas = self._fakes(injector)
+
+        injector._snapshot_clipboard()
+
+        self.assertGreater(chamadas["enum"], 0,
+                           "modo completo enumera (por isso é o suspeito)")
+
+    def test_padrao_e_o_modo_seguro(self):
+        self.assertFalse(TextInjector().preserve_all_formats)
+        self.assertFalse(Config().preserve_clipboard)
+
+    def test_sem_texto_nao_abre_a_area_de_transferencia(self):
+        injector = TextInjector(preserve_all_formats=False)
+        aberturas = {"n": 0}
+
+        def conta_abertura(_hwnd):
+            aberturas["n"] += 1
+            return 1
+
+        for alvo, subst in (
+            ('IsClipboardFormatAvailable', lambda fmt: 0),
+            ('OpenClipboard', conta_abertura),
+        ):
+            p = mock.patch.object(text_injector.user32, alvo, side_effect=subst)
+            p.start()
+            self.addCleanup(p.stop)
+
+        self.assertIsNone(injector._snapshot_clipboard())
+        self.assertEqual(aberturas["n"], 0)
 
 
 class TestConfigDefaults(unittest.TestCase):

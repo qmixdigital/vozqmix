@@ -152,6 +152,22 @@ class Config:
     # ── Interface ───────────────────────────────────────────────────────
     show_overlay: bool = True   # HUD flutuante com tempo e nível do microfone
 
+    # ── Investigação do crash de 26–29/07/2026 ──────────────────────────
+    # Dez crashes com STATUS_HEAP_CORRUPTION (0xc0000374), sempre no mesmo
+    # ponto: depois de transcrever, antes de colar. Não reproduzi em nenhum
+    # dos cinco testes isolados, então estas duas chaves existem para o uso
+    # real produzir a evidência.
+    #
+    # preserve_clipboard: quando True, guarda TODOS os formatos da área de
+    # transferência (imagens, arquivos) enumerando handles crus — o único
+    # código nativo novo nesse caminho, e portanto o principal suspeito.
+    # Desligado por enquanto: volta ao comportamento antigo (só texto), que
+    # rodou meses sem crash. Se ainda travar assim, o suspeito está limpo.
+    preserve_clipboard: bool = False
+    # trace_delivery: registra cada passo da entrega no log, para que a
+    # última linha antes do crash aponte a instrução exata.
+    trace_delivery: bool = True
+
     _config_path: str = field(default="", init=False, repr=False)
 
     def __post_init__(self):

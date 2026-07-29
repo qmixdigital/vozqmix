@@ -58,6 +58,8 @@ user32.SetClipboardData.argtypes = [wt.UINT, wt.HANDLE]
 user32.SetClipboardData.restype = wt.HANDLE
 user32.EnumClipboardFormats.argtypes = [wt.UINT]
 user32.EnumClipboardFormats.restype = wt.UINT
+user32.IsClipboardFormatAvailable.argtypes = [wt.UINT]
+user32.IsClipboardFormatAvailable.restype = wt.BOOL
 
 kernel32.GlobalAlloc.argtypes = [wt.UINT, ctypes.c_size_t]
 kernel32.GlobalAlloc.restype = wt.HGLOBAL
@@ -76,8 +78,25 @@ _MODIFIERS = ("alt", "ctrl", "shift", "windows")
 
 
 class TextInjector:
-    def __init__(self):
-        pass
+    def __init__(self, preserve_all_formats: bool = False, trace: bool = False):
+        """
+        Args:
+            preserve_all_formats: True guarda todos os formatos da área de
+                transferência (imagens, arquivos), enumerando os handles.
+                É o principal suspeito da corrupção de heap investigada em
+                29/07/2026 — enumerar formatos e tratar handles do GDI
+                (CF_BITMAP, CF_ENHMETAFILE) como se fossem HGLOBAL é uso
+                indevido da API. Com False, preserva só texto, como a versão
+                que rodou meses sem crash.
+            trace: registra cada passo no log, para que a última linha antes
+                de um crash aponte a instrução exata.
+        """
+        self.preserve_all_formats = preserve_all_formats
+        self.trace = trace
+
+    def _passo(self, mensagem: str):
+        if self.trace:
+            logger.info(f"[colagem] {mensagem}")
 
     # ── API pública ─────────────────────────────────────────────────────
     def paste(self, text: str) -> bool:
@@ -100,7 +119,11 @@ class TextInjector:
     def _paste_via_clipboard(self, text: str) -> bool:
         import keyboard as kb
 
+        self._passo("1 iniciando snapshot")
         snapshot = self._snapshot_clipboard()
+        self._passo(
+            f"2 snapshot pronto: {len(snapshot) if snapshot else 0} formato(s)"
+        )
 
         if not self._set_clipboard(text):
             logger.error("Falha ao definir clipboard, tentando digitação direta.")
@@ -110,8 +133,10 @@ class TextInjector:
             except Exception as e:
                 logger.error(f"Digitação direta falhou: {e}")
                 return False
+        self._passo("3 clipboard definido")
 
         self._wait_modifiers_released()
+        self._passo("4 modificadores livres")
 
         time.sleep(CLIPBOARD_SET_SECONDS)
         try:
@@ -119,10 +144,13 @@ class TextInjector:
         except Exception as e:
             logger.error(f"Falha ao enviar Ctrl+V: {e}")
             return False
+        self._passo("5 ctrl+v enviado")
         time.sleep(PASTE_SETTLE_SECONDS)
 
         if snapshot:
+            self._passo("6 restaurando clipboard")
             self._restore_clipboard(snapshot)
+            self._passo("7 clipboard restaurado")
 
         logger.info(f"Texto colado: {len(text)} caracteres.")
         return True
@@ -149,8 +177,63 @@ class TextInjector:
             time.sleep(0.03)
         logger.debug("Modificadores ainda pressionados; colando mesmo assim.")
 
-    # ── Clipboard: snapshot completo ────────────────────────────────────
+    # ── Clipboard: snapshot ─────────────────────────────────────────────
     def _snapshot_clipboard(self) -> list[tuple[int, bytes]] | None:
+        """Escolhe entre preservar tudo (arriscado) ou só texto (seguro)."""
+        if self.preserve_all_formats:
+            return self._snapshot_all_formats()
+        return self._snapshot_text_only()
+
+    def _snapshot_text_only(self) -> list[tuple[int, bytes]] | None:
+        """
+        Guarda apenas CF_UNICODETEXT.
+
+        Pergunta antes com IsClipboardFormatAvailable, que NÃO abre nem
+        modifica a área de transferência — diferente de enumerar formatos e
+        pedir cada um, que pode disparar a síntese de formatos derivados
+        (CF_TEXT, CF_OEMTEXT, CF_LOCALE) no meio da própria enumeração.
+        """
+        try:
+            if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
+                return None
+        except Exception as e:
+            logger.debug(f"IsClipboardFormatAvailable falhou: {e}")
+            return None
+
+        for attempt in range(3):
+            try:
+                if not user32.OpenClipboard(None):
+                    time.sleep(0.05)
+                    continue
+                try:
+                    handle = user32.GetClipboardData(CF_UNICODETEXT)
+                    if not handle:
+                        return None
+                    size = kernel32.GlobalSize(handle)
+                    if not size or size > MAX_FORMAT_BYTES:
+                        return None
+                    ptr = kernel32.GlobalLock(handle)
+                    if not ptr:
+                        return None
+                    try:
+                        return [(CF_UNICODETEXT, ctypes.string_at(ptr, size))]
+                    finally:
+                        kernel32.GlobalUnlock(handle)
+                finally:
+                    user32.CloseClipboard()
+            except Exception as e:
+                logger.warning(
+                    f"Erro ao guardar o texto do clipboard "
+                    f"(tentativa {attempt + 1}): {e}"
+                )
+                try:
+                    user32.CloseClipboard()
+                except Exception:
+                    pass
+                time.sleep(0.05)
+        return None
+
+    def _snapshot_all_formats(self) -> list[tuple[int, bytes]] | None:
         """
         Copia todos os formatos HGLOBAL do clipboard para memória própria.
         Formatos com handle especial (bitmap, metafile) e renderização
@@ -206,7 +289,8 @@ class TextInjector:
 
         return None
 
-    def _restore_clipboard(self, snapshot: list[tuple[int, bytes]]) -> bool:
+    @staticmethod
+    def _restore_clipboard(snapshot: list[tuple[int, bytes]]) -> bool:
         """Devolve ao clipboard todos os formatos salvos pelo snapshot."""
         for attempt in range(3):
             try:
