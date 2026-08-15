@@ -49,6 +49,16 @@ pyinstaller ^
     --hidden-import soundfile ^
     --hidden-import _sounddevice_data ^
     --hidden-import keyboard._winkeyboard ^
+    --exclude-module numba ^
+    --exclude-module llvmlite ^
+    --exclude-module scipy ^
+    --exclude-module pandas ^
+    --exclude-module matplotlib ^
+    --exclude-module faster_whisper ^
+    --exclude-module ctranslate2 ^
+    --exclude-module torch ^
+    --exclude-module IPython ^
+    --exclude-module pytest ^
     --clean ^
     --noconfirm ^
     main.py

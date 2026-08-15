@@ -19,6 +19,7 @@ import soundfile as sf
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
+import audio_recorder  # noqa: E402
 from audio_recorder import AudioRecorder, Recording, SILENCE_RMS  # noqa: E402
 from config import Config, PROVIDER_DEFAULTS, _dpapi_decrypt, _dpapi_encrypt  # noqa: E402
 from feedback import Feedback  # noqa: E402
@@ -342,6 +343,72 @@ class TestAudioWriting(unittest.TestCase):
         falando = Recording(path="x", duration=2.0, rms=0.05, peak=0.4)
         self.assertTrue(quieto.is_silent)
         self.assertFalse(falando.is_silent)
+
+
+class TestResolucaoDoMicrofone(unittest.TestCase):
+    """
+    Guarda de regressão de 15/08/2026: nada gravava, com
+    "Error querying device 40" a cada tentativa.
+
+    O índice do PortAudio não é estável — conectar um fone Bluetooth ou
+    tirar um microfone USB renumera tudo, e o índice salvo na configuração
+    passa a apontar para nada (ou, pior, para outro aparelho).
+    """
+
+    def _com_dispositivos(self, dispositivos, indice_valido=None):
+        """dispositivos = [(indice, nome)] disponíveis agora."""
+        def fake_query(indice=None):
+            for i, nome in dispositivos:
+                if i == indice:
+                    return {'name': nome, 'max_input_channels': 2}
+            raise ValueError(f"Error querying device {indice}")
+
+        p1 = mock.patch.object(audio_recorder.sd, 'query_devices',
+                               side_effect=fake_query)
+        p2 = mock.patch.object(AudioRecorder, 'list_devices',
+                               staticmethod(lambda: dispositivos))
+        p1.start(); p2.start()
+        self.addCleanup(p1.stop); self.addCleanup(p2.stop)
+
+    def test_indice_valido_e_mantido(self):
+        self._com_dispositivos([(3, "Microfone (Realtek)")])
+        rec = AudioRecorder(device=3, device_name="Microfone (Realtek)")
+        self.assertEqual(rec.resolve_device(), 3)
+
+    def test_indice_sumiu_encontra_pelo_nome(self):
+        """O caso real: índice 40 sumiu, o aparelho continua no sistema."""
+        self._com_dispositivos([(1, "Microfone (Realtek)"), (7, "Headset USB")])
+        rec = AudioRecorder(device=40, device_name="Headset USB")
+        self.assertEqual(rec.resolve_device(), 7)
+
+    def test_indice_agora_e_outro_aparelho(self):
+        """Pior caso: o índice existe, mas virou outro microfone."""
+        self._com_dispositivos([(40, "Webcam"), (2, "Headset USB")])
+        rec = AudioRecorder(device=40, device_name="Headset USB")
+        self.assertEqual(rec.resolve_device(), 2)
+
+    def test_sem_nome_e_indice_invalido_cai_no_padrao(self):
+        self._com_dispositivos([(1, "Microfone (Realtek)")])
+        rec = AudioRecorder(device=40, device_name="")
+        self.assertIsNone(rec.resolve_device())
+
+    def test_aparelho_sumiu_de_vez_cai_no_padrao(self):
+        self._com_dispositivos([(1, "Microfone (Realtek)")])
+        rec = AudioRecorder(device=40, device_name="Headset que foi embora")
+        self.assertIsNone(rec.resolve_device())
+
+    def test_padrao_do_sistema_continua_padrao(self):
+        self._com_dispositivos([(1, "Microfone (Realtek)")])
+        self.assertIsNone(AudioRecorder(device=None).resolve_device())
+
+    def test_avisa_quando_troca(self):
+        avisos = []
+        self._com_dispositivos([(1, "Microfone (Realtek)")])
+        rec = AudioRecorder(device=40, device_name="Headset sumido",
+                            on_device_changed=avisos.append)
+        rec.resolve_device()
+        self.assertEqual(len(avisos), 1)
+        self.assertIn("padrão", avisos[0].lower())
 
 
 class TestFeedbackCache(unittest.TestCase):

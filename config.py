@@ -118,6 +118,10 @@ class Config:
     feedback_volume: float = 0.20  # 0.0 = mudo, 1.0 = forte. Default discreto.
     max_recording_seconds: int = 300
     input_device: int | None = None
+    # O índice acima não é estável (muda quando um dispositivo de áudio entra
+    # ou sai do sistema). O nome permite reencontrar o microfone certo — em
+    # 15/08/2026 o índice 40 salvo aqui deixou de existir e nada gravava.
+    input_device_name: str = ""
     autostart: bool = False
     dictionary: list[str] = field(default_factory=list)  # Palavras personalizadas
     # Pontuação automática LIGADA por padrão — pós-processa com llama-3.3-70b

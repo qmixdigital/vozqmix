@@ -60,6 +60,8 @@ class AppController:
             max_seconds=self.config.max_recording_seconds,
             on_max_reached=self._on_max_duration_reached,
             audio_format=self.config.audio_format,
+            device_name=self.config.input_device_name,
+            on_device_changed=self._on_device_changed,
         )
         self.transcriber: Transcriber | None = None
         self.injector = TextInjector(
@@ -176,6 +178,18 @@ class AppController:
         return Transcriber(api_key=key, provider=provider).validate_api_key()
 
     # ── Gravação ────────────────────────────────────────────────────────
+    def _on_device_changed(self, mensagem: str):
+        """
+        O microfone salvo saiu de cena e o app trocou sozinho.
+        Avisa uma vez por sessão — repetir a cada ditado seria irritante.
+        """
+        if getattr(self, '_device_warned', False):
+            return
+        self._device_warned = True
+        logger.warning(f"Microfone trocado automaticamente: {mensagem}")
+        self._notify(mensagem)
+        self._post_ui(self.overlay.flash_error, "Microfone trocado")
+
     def _on_max_duration_reached(self):
         """Callback: duração máxima da gravação atingida — força parada."""
         logger.info("Duração máxima atingida, encerrando gravação.")
@@ -505,6 +519,7 @@ class AppController:
             self.transcriber.smart_profiles = new_config.smart_profiles
 
         self.recorder.device = new_config.input_device
+        self.recorder.device_name = new_config.input_device_name
         self.recorder.max_seconds = new_config.max_recording_seconds
         self.recorder.audio_format = new_config.audio_format
 

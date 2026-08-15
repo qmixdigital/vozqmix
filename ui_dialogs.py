@@ -989,10 +989,14 @@ class SettingsDialog:
         device_name = self.device_var.get()
         if device_name == "Padrão do sistema":
             self.config.input_device = None
+            self.config.input_device_name = ""
         else:
             for idx, name in self.audio_devices:
                 if name == device_name:
                     self.config.input_device = idx
+                    # Guardar o nome junto: o índice muda sozinho quando um
+                    # dispositivo de áudio entra ou sai do sistema.
+                    self.config.input_device_name = name
                     break
 
         self.config.save()

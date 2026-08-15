@@ -42,10 +42,16 @@ class Recording:
 class AudioRecorder:
     def __init__(self, sample_rate: int = 16000, channels: int = 1,
                  device: int | None = None, max_seconds: int = 300,
-                 on_max_reached=None, audio_format: str = "flac"):
+                 on_max_reached=None, audio_format: str = "flac",
+                 device_name: str = "", on_device_changed=None):
         self.sample_rate = sample_rate
         self.channels = channels
         self.device = device
+        # O índice do PortAudio NÃO é estável: conectar um fone Bluetooth,
+        # tirar um microfone USB ou atualizar driver renumera tudo. Guardamos
+        # também o nome para reencontrar o dispositivo certo depois.
+        self.device_name = device_name
+        self.on_device_changed = on_device_changed
         self.max_seconds = max_seconds
         self.on_max_reached = on_max_reached
         self.audio_format = audio_format
@@ -72,6 +78,72 @@ class AudioRecorder:
         if not self._start_time:
             return 0.0
         return time.time() - self._start_time
+
+    # ── Resolução do dispositivo ────────────────────────────────────────
+    def resolve_device(self) -> int | None:
+        """
+        Devolve um índice de entrada VÁLIDO para gravar agora.
+
+        Ordem: índice salvo (se ainda existir e for o mesmo aparelho) →
+        busca pelo nome salvo → padrão do sistema (None).
+
+        Existe porque o índice do PortAudio muda sozinho: em 15/08/2026 o
+        índice 40 salvo na configuração simplesmente deixou de existir (o
+        sistema passou a ter 29 dispositivos) e toda gravação falhava com
+        "Error querying device 40".
+        """
+        if self.device is None:
+            return None
+
+        # 1. O índice salvo ainda aponta para um dispositivo de entrada?
+        try:
+            info = sd.query_devices(self.device)
+            if info['max_input_channels'] > 0:
+                if not self.device_name or info['name'] == self.device_name:
+                    return self.device
+                logger.info(
+                    f"Índice {self.device} agora é '{info['name']}', não "
+                    f"'{self.device_name}'. Procurando pelo nome."
+                )
+        except Exception as e:
+            logger.warning(f"Dispositivo {self.device} indisponível: {e}")
+
+        # 2. Achar pelo nome salvo (o índice mudou, o aparelho continua aí)
+        if self.device_name:
+            try:
+                for indice, nome in self.list_devices():
+                    if nome == self.device_name:
+                        logger.info(
+                            f"Microfone '{nome}' reencontrado no índice "
+                            f"{indice} (era {self.device})."
+                        )
+                        self._avisar_mudanca(
+                            f"O microfone mudou de posição no sistema. "
+                            f"Usando '{nome}'."
+                        )
+                        self.device = indice
+                        return indice
+            except Exception as e:
+                logger.warning(f"Falha ao procurar microfone pelo nome: {e}")
+
+        # 3. Desistir do salvo e usar o padrão do sistema
+        logger.warning(
+            f"Microfone salvo não está mais disponível "
+            f"(índice={self.device}, nome='{self.device_name}'). "
+            f"Usando o padrão do sistema."
+        )
+        self._avisar_mudanca(
+            "O microfone configurado sumiu do sistema. "
+            "Gravando pelo microfone padrão do Windows."
+        )
+        return None
+
+    def _avisar_mudanca(self, mensagem: str):
+        if self.on_device_changed:
+            try:
+                self.on_device_changed(mensagem)
+            except Exception as e:
+                logger.debug(f"Falha ao avisar mudança de dispositivo: {e}")
 
     # ── Ciclo de gravação ───────────────────────────────────────────────
     def start(self):
@@ -120,25 +192,62 @@ class AudioRecorder:
                             target=self.on_max_reached, daemon=True
                         ).start()
 
-            try:
-                self._stream = sd.InputStream(
+            dispositivo = self.resolve_device()
+
+            def abrir(indice):
+                """Cria e inicia o stream, deixando o estado consistente."""
+                stream = sd.InputStream(
                     samplerate=self.sample_rate,
                     channels=self.channels,
                     dtype='int16',
-                    device=self.device,
+                    device=indice,
                     callback=callback,
                     blocksize=1024,
                 )
+                # A flag precisa estar de pé ANTES do start: o callback do
+                # PortAudio começa a chegar na hora e descarta o áudio se
+                # achar que a gravação não está ativa.
+                self._stream = stream
                 self._is_recording = True
                 self._start_time = time.time()
-                self._stream.start()
-                logger.info("Gravação iniciada.")
+                try:
+                    stream.start()
+                except Exception:
+                    self._is_recording = False
+                    self._start_time = 0.0
+                    self._stream = None
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+                    raise
+                return stream
+
+            try:
+                abrir(dispositivo)
             except Exception as e:
-                logger.error(f"Erro ao iniciar gravação: {e}")
-                self._is_recording = False
-                self._start_time = 0.0
-                self._stream = None
-                raise
+                # Última rede: o usuário já apertou a tecla e vai começar a
+                # falar. Melhor gravar pelo padrão do sistema do que perder
+                # o ditado inteiro.
+                if dispositivo is not None:
+                    logger.warning(
+                        f"Falha ao abrir o microfone {dispositivo} ({e}). "
+                        f"Tentando o padrão do sistema."
+                    )
+                    self._avisar_mudanca(
+                        "Não consegui abrir o microfone escolhido. "
+                        "Gravando pelo padrão do Windows."
+                    )
+                    try:
+                        abrir(None)
+                    except Exception as e2:
+                        logger.error(f"Erro ao iniciar gravação: {e2}")
+                        raise
+                else:
+                    logger.error(f"Erro ao iniciar gravação: {e}")
+                    raise
+
+            logger.info("Gravação iniciada.")
 
     def stop(self) -> Recording | None:
         """
