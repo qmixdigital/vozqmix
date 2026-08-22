@@ -24,6 +24,10 @@ logger = logging.getLogger(__name__)
 
 MIN_DURATION_SECONDS = 0.3
 SILENCE_RMS = 0.0015  # abaixo disso o microfone está praticamente mudo
+# Acima desta fração de amostras no talo, o áudio está distorcido de verdade.
+# Picos isolados são normais em consoantes explosivas; 0,5% já é sistemático.
+CLIPPING_RATIO = 0.005
+CLIP_THRESHOLD = 32700  # de 32767: praticamente encostando no limite
 
 
 @dataclass
@@ -33,10 +37,21 @@ class Recording:
     duration: float
     rms: float
     peak: float
+    clipped_ratio: float = 0.0   # fração de amostras no talo da escala
 
     @property
     def is_silent(self) -> bool:
         return self.rms < SILENCE_RMS
+
+    @property
+    def is_clipped(self) -> bool:
+        """
+        Áudio saturado: o sinal bateu no limite e foi ceifado, virando
+        distorção. O Whisper erra bem mais assim, e o estrago é silencioso —
+        a transcrição volta, só que pior. Em 18/08/2026 isso passou dias
+        despercebido porque nada avisava.
+        """
+        return self.clipped_ratio > CLIPPING_RATIO
 
 
 class AudioRecorder:
@@ -281,10 +296,20 @@ class AudioRecorder:
         audio_float = audio_data.astype(np.float32) / 32768.0
         rms = float(np.sqrt(np.mean(audio_float ** 2)))
         peak = float(np.max(np.abs(audio_float)))
+        clipped_ratio = float(
+            np.count_nonzero(np.abs(audio_data) >= CLIP_THRESHOLD) / audio_data.size
+        )
         logger.info(
             f"Gravação finalizada: {duration:.1f}s, "
-            f"RMS={rms:.4f}, PEAK={peak:.4f}, device={self.device}"
+            f"RMS={rms:.4f}, PEAK={peak:.4f}, saturado={clipped_ratio * 100:.2f}%, "
+            f"device={self.device}"
         )
+        if clipped_ratio > CLIPPING_RATIO:
+            logger.warning(
+                f"ÁUDIO SATURADO ({clipped_ratio * 100:.1f}% das amostras no talo) "
+                f"— o volume do microfone está alto demais e a transcrição perde "
+                f"precisão."
+            )
         if rms < SILENCE_RMS:
             logger.warning(
                 "ÁUDIO PRATICAMENTE MUDO — verifique o microfone no Windows "
@@ -295,7 +320,8 @@ class AudioRecorder:
         if not path:
             return None
 
-        return Recording(path=path, duration=duration, rms=rms, peak=peak)
+        return Recording(path=path, duration=duration, rms=rms, peak=peak,
+                         clipped_ratio=clipped_ratio)
 
     def _close_stream(self):
         """Fecha o stream do PortAudio ignorando erros de driver."""

@@ -178,6 +178,32 @@ class AppController:
         return Transcriber(api_key=key, provider=provider).validate_api_key()
 
     # ── Gravação ────────────────────────────────────────────────────────
+    def _on_audio_clipped(self, recording: Recording):
+        """
+        O áudio saturou: o sinal bateu no teto e virou distorção.
+
+        Vale transcrever mesmo assim (o texto sai, só que pior), mas o
+        usuário PRECISA saber — em 18/08/2026 o volume do microfone subiu
+        sozinho e passaram dias com 80% das gravações distorcidas, sem
+        nenhum sinal de que a qualidade tinha caído.
+        """
+        logger.warning(
+            f"Áudio saturado: {recording.clipped_ratio * 100:.1f}% das amostras "
+            f"no talo (RMS={recording.rms:.4f})."
+        )
+        self._post_ui(
+            self.overlay.flash_error,
+            "Áudio saturado — abaixe o volume do microfone",
+        )
+        if getattr(self, '_clip_warned', False):
+            return
+        self._clip_warned = True
+        self._notify(
+            "O microfone está alto demais e o áudio está distorcendo, o que "
+            "piora a transcrição. Reduza o volume dele nas configurações de "
+            "som do Windows."
+        )
+
     def _on_device_changed(self, mensagem: str):
         """
         O microfone salvo saiu de cena e o app trocou sozinho.
@@ -264,6 +290,9 @@ class AppController:
                 )
                 self._finish_idle()
                 return
+
+            if recording.is_clipped:
+                self._on_audio_clipped(recording)
 
             self._post_ui(self.overlay.show_processing)
             threading.Thread(

@@ -338,6 +338,20 @@ class TestAudioWriting(unittest.TestCase):
     def test_stop_sem_start_nao_quebra(self):
         self.assertIsNone(AudioRecorder().stop())
 
+    def test_recording_detecta_saturacao(self):
+        """Guarda de 22/08/2026: 80% das gravações estavam distorcidas e nada
+        avisava — a qualidade da transcrição caiu em silêncio por dias."""
+        limpo = Recording(path="x", duration=5.0, rms=0.06, peak=0.62,
+                          clipped_ratio=0.0)
+        pico_isolado = Recording(path="x", duration=5.0, rms=0.09, peak=1.0,
+                                 clipped_ratio=0.001)
+        distorcido = Recording(path="x", duration=5.0, rms=0.12, peak=1.0,
+                               clipped_ratio=0.08)
+        self.assertFalse(limpo.is_clipped)
+        self.assertFalse(pico_isolado.is_clipped,
+                         "consoante explosiva isolada não é distorção")
+        self.assertTrue(distorcido.is_clipped)
+
     def test_recording_detecta_silencio(self):
         quieto = Recording(path="x", duration=2.0, rms=SILENCE_RMS / 2, peak=0.001)
         falando = Recording(path="x", duration=2.0, rms=0.05, peak=0.4)
