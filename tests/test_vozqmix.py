@@ -65,7 +65,9 @@ class TestPolishGuards(unittest.TestCase):
         short = Transcriber._polish_token_budget("oi" * 10)
         long = Transcriber._polish_token_budget("palavra " * 1000)
         self.assertGreater(long, short)
-        self.assertLessEqual(long, 4096)
+        # Teto de 8192: subiu de 4096 quando o modelo de limpeza passou a ser
+        # de raciocínio e o orçamento precisou cobrir os tokens de "pensar".
+        self.assertLessEqual(long, 8192)
 
     def test_token_budget_covers_long_dictation(self):
         # 5 minutos de fala ≈ 4000+ caracteres: o cálculo antigo (min(2000, ...))
@@ -114,6 +116,75 @@ class TestPolishGuards(unittest.TestCase):
     def test_disabled_post_process_never_polishes(self):
         self.t.post_process = False
         self.assertFalse(self.t._should_polish(" ".join(["palavra"] * 50)))
+
+
+class TestModeloAposentado(unittest.TestCase):
+    """
+    Guarda de 22/08/2026: a Groq removeu o llama-3.3-70b-versatile e todo
+    ditado passou dias voltando cru — sem pontuação, sem dicionário — com o
+    erro visível só numa linha de log.
+    """
+
+    def _erro_404(self):
+        return Exception(
+            "Error code: 404 - {'error': {'message': 'The model "
+            "`llama-3.3-70b-versatile` does not exist or you do not have "
+            "access to it.', 'code': 'model_not_found'}}"
+        )
+
+    def test_reconhece_modelo_aposentado(self):
+        self.assertTrue(Transcriber._is_model_missing(self._erro_404()))
+        self.assertTrue(Transcriber._is_model_missing("model has been deprecated"))
+        self.assertFalse(Transcriber._is_model_missing("rate limit exceeded"))
+        self.assertFalse(Transcriber._is_model_missing("connection timeout"))
+
+    def test_troca_sozinho_e_avisa(self):
+        avisos = []
+        t = Transcriber(api_key="gsk_x", post_process=True,
+                        post_process_model="llama-3.3-70b-versatile",
+                        on_model_changed=lambda a, n: avisos.append((a, n)))
+
+        disponiveis = mock.Mock()
+        disponiveis.data = [mock.Mock(id=m) for m in
+                            ("whisper-large-v3", "openai/gpt-oss-120b",
+                             "openai/gpt-oss-20b")]
+        t.client.models.list = mock.Mock(return_value=disponiveis)
+
+        chamadas = []
+
+        def create(**kw):
+            chamadas.append(kw["model"])
+            if kw["model"] == "llama-3.3-70b-versatile":
+                raise self._erro_404()
+            resposta = mock.Mock()
+            resposta.choices = [mock.Mock(message=mock.Mock(content="Texto limpo."))]
+            return resposta
+
+        t.client.chat.completions.create = create
+        resultado = t._create_polish("sistema", "usuario", "texto qualquer")
+
+        self.assertEqual(chamadas, ["llama-3.3-70b-versatile", "openai/gpt-oss-120b"])
+        self.assertEqual(t.post_process_model, "openai/gpt-oss-120b")
+        self.assertEqual(avisos, [("llama-3.3-70b-versatile", "openai/gpt-oss-120b")])
+        self.assertEqual(resultado.choices[0].message.content, "Texto limpo.")
+
+    def test_erro_comum_nao_troca_modelo(self):
+        t = Transcriber(api_key="gsk_x", post_process=True,
+                        post_process_model="openai/gpt-oss-120b")
+        t.client.chat.completions.create = mock.Mock(
+            side_effect=Exception("Error code: 429 - rate limit"))
+        with self.assertRaises(Exception):
+            t._create_polish("s", "u", "t")
+        self.assertEqual(t.post_process_model, "openai/gpt-oss-120b")
+
+    def test_orcamento_cobre_raciocinio(self):
+        """Modelo de raciocínio gasta tokens pensando; sem folga a resposta
+        volta cortada (medido: 257 chars viraram 8)."""
+        curto = Transcriber._polish_token_budget("oi tudo bem")
+        self.assertGreater(curto, 2000, "precisa de folga para o raciocínio")
+        longo = Transcriber._polish_token_budget("palavra " * 2000)
+        self.assertLessEqual(longo, 8192)
+        self.assertGreater(longo, curto)
 
 
 class TestWhisperPrompt(unittest.TestCase):

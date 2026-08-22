@@ -33,6 +33,18 @@ MAX_PROMPT_CHARS = 400
 # Intervalo mínimo entre aquecimentos de conexão.
 WARM_INTERVAL_SECONDS = 120
 
+# Folga de tokens para modelos de raciocínio. Eles gastam tokens "pensando"
+# antes de escrever, e com orçamento justo a resposta volta cortada — medido:
+# o gpt-oss-120b devolvia 8 caracteres de um texto de 257 sem essa folga.
+REASONING_ALLOWANCE = 2500
+
+# Substitutos, em ordem de preferência, quando o modelo configurado sumir do
+# provedor. Provedor aposentar modelo é rotina; ficar sem pontuação não é.
+FALLBACK_POST_MODELS = {
+    "groq": ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "groq/compound-mini"],
+    "openai": ["gpt-4.1-nano", "gpt-4o-mini"],
+}
+
 _PROFILE_RULES = {
     PROFILE_DEFAULT: (
         "Estilo: texto corrido comum, com pontuação e maiúsculas normais."
@@ -80,6 +92,7 @@ class Transcriber:
         retry_attempts: int = 2,
         window_context: bool = True,
         smart_profiles: bool = True,
+        on_model_changed=None,
     ):
         self.provider = provider
         self.model = model
@@ -91,6 +104,7 @@ class Transcriber:
         self.retry_attempts = retry_attempts
         self.window_context = window_context
         self.smart_profiles = smart_profiles
+        self.on_model_changed = on_model_changed
         self.client = OpenAI(api_key=api_key, base_url=_base_url_for(provider))
         self._last_call = 0.0
 
@@ -295,15 +309,7 @@ class Transcriber:
                 f"Pós-processando com {self.post_process_model} "
                 f"(perfil: {profile})..."
             )
-            resp = self.client.chat.completions.create(
-                model=self.post_process_model,
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user_msg},
-                ],
-                temperature=0.1,
-                max_tokens=self._polish_token_budget(text),
-            )
+            resp = self._create_polish(system, user_msg, text)
             self._last_call = time.time()
             out = (resp.choices[0].message.content or "").strip()
             # Remove tags <ditado> se o modelo vazar
@@ -323,6 +329,76 @@ class Transcriber:
             logger.warning(f"Pós-processamento falhou (mantendo original): {e}")
         return None
 
+    def _create_polish(self, system: str, user_msg: str, text: str):
+        """
+        Chama o modelo de limpeza, trocando de modelo se o provedor tiver
+        aposentado o configurado.
+
+        Em 22/08/2026 a Groq removeu o llama-3.3-70b-versatile: todo ditado
+        passou a voltar cru, sem pontuação e sem dicionário, e o único sinal
+        era uma linha de log que ninguém lia. Agora o app se recupera sozinho
+        e avisa.
+        """
+        def chamar(modelo: str):
+            return self.client.chat.completions.create(
+                model=modelo,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user_msg},
+                ],
+                temperature=0.1,
+                max_tokens=self._polish_token_budget(text),
+            )
+
+        try:
+            return chamar(self.post_process_model)
+        except Exception as e:
+            if not self._is_model_missing(e):
+                raise
+
+            antigo = self.post_process_model
+            novo = self._pick_working_post_model()
+            if not novo:
+                logger.error(
+                    f"Modelo '{antigo}' não existe mais e não achei substituto "
+                    f"disponível no provedor."
+                )
+                raise
+
+            logger.warning(
+                f"Modelo '{antigo}' foi aposentado pelo provedor. "
+                f"Trocando para '{novo}'."
+            )
+            self.post_process_model = novo
+            if self.on_model_changed:
+                try:
+                    self.on_model_changed(antigo, novo)
+                except Exception as erro:
+                    logger.debug(f"Falha ao avisar troca de modelo: {erro}")
+            return chamar(novo)
+
+    @staticmethod
+    def _is_model_missing(error) -> bool:
+        """True quando o provedor diz que o modelo não existe mais."""
+        texto = str(error).lower()
+        return any(marca in texto for marca in (
+            "model_not_found", "does not exist", "decommissioned",
+            "has been deprecated", "no longer supported",
+        ))
+
+    def _pick_working_post_model(self) -> str | None:
+        """Primeiro substituto que o provedor realmente oferece agora."""
+        try:
+            disponiveis = {m.id for m in self.client.models.list().data}
+        except Exception as e:
+            logger.warning(f"Não consegui listar os modelos do provedor: {e}")
+            return None
+
+        for candidato in FALLBACK_POST_MODELS.get(self.provider, []):
+            if candidato in disponiveis and candidato != self.post_process_model:
+                return candidato
+        return None
+
     @staticmethod
     def _polish_token_budget(text: str) -> int:
         """
@@ -330,8 +406,11 @@ class Transcriber:
         com tokens e cortava ditados longos no meio, sem aviso nenhum.
         Em português, ~2,5 caracteres por token é uma estimativa conservadora;
         a folga de 256 cobre pontuação e quebras adicionadas.
+
+        A folga de raciocínio vai por cima: max_tokens é teto, não meta, então
+        sobra não custa nada — mas faltar corta a resposta.
         """
-        return min(4096, int(len(text) / 2.5) + 256)
+        return min(8192, int(len(text) / 2.5) + 256 + REASONING_ALLOWANCE)
 
     @staticmethod
     def _looks_sane(original: str, polished: str) -> bool:

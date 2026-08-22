@@ -85,9 +85,12 @@ PROVIDER_DEFAULTS = {
         # dominado por rede e fila, a troca custa pouco e acerta mais.
         "model": "whisper-large-v3",
         "turbo_model": "whisper-large-v3-turbo",
-        # llama-3.3-70b-versatile segue instruções muito melhor que o 8b,
-        # evitando alucinações onde o modelo responde ao texto em vez de só limpá-lo.
-        "post_model": "llama-3.3-70b-versatile",
+        # A Groq aposentou o llama-3.3-70b-versatile (404 model_not_found em
+        # 22/08/2026) e o pós-processamento passou dias falhando em silêncio:
+        # o texto voltava cru, sem pontuação e sem o dicionário. O gpt-oss-120b
+        # foi medido no lugar dele com o texto real do usuário — 4/4 termos do
+        # dicionário aplicados, ~700 ms num ditado médio.
+        "post_model": "openai/gpt-oss-120b",
         "key_prefix": "gsk_",
     },
     "openai": {

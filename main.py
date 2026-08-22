@@ -150,6 +150,7 @@ class AppController:
             retry_attempts=self.config.retry_attempts,
             window_context=self.config.window_context,
             smart_profiles=self.config.smart_profiles,
+            on_model_changed=self._on_post_model_changed,
         )
 
     def _show_setup(self) -> bool:
@@ -178,6 +179,14 @@ class AppController:
         return Transcriber(api_key=key, provider=provider).validate_api_key()
 
     # ── Gravação ────────────────────────────────────────────────────────
+    def _on_post_model_changed(self, antigo: str, novo: str):
+        """O provedor aposentou o modelo de pontuação e o app trocou sozinho."""
+        logger.warning(f"Modelo de pontuação trocado: {antigo} -> {novo}")
+        self._notify(
+            f"O modelo de pontuação '{antigo}' foi aposentado pelo provedor. "
+            f"Passei a usar '{novo}'."
+        )
+
     def _on_audio_clipped(self, recording: Recording):
         """
         O áudio saturou: o sinal bateu no teto e virou distorção.
