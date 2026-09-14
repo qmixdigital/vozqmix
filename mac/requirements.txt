@@ -1,0 +1,11 @@
+openai>=1.58.0
+sounddevice>=0.5.1
+soundfile>=0.13.1
+numpy>=1.26.0
+pystray>=0.19.5
+Pillow>=10.4.0
+pynput>=1.7.7
+pyobjc-core>=10.3
+pyobjc-framework-Cocoa>=10.3
+pyobjc-framework-Quartz>=10.3
+pyobjc-framework-ApplicationServices>=10.3

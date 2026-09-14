@@ -1,0 +1,7 @@
+# Scripts de shell precisam de LF: com CRLF o macOS responde "bad interpreter: ^M"
+*.sh      text eol=lf
+*.command text eol=lf
+*.py      text eol=lf
+*.md      text eol=lf
+*.txt     text eol=lf
+*.bat     text eol=crlf

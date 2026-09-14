@@ -130,6 +130,16 @@ Build do executável (roda os testes antes e preserva o `.exe` antigo como
 build.bat
 ```
 
+## Versão para macOS
+
+A pasta [mac/](mac/) contém o porte completo para macOS, com instalador de
+duplo clique (`instalar.command`) e guias em texto. Veja o
+[README do macOS](mac/README.md) para permissões e detalhes.
+
+## Licença
+
+MIT. Use, modifique e distribua à vontade. Veja [LICENSE](LICENSE).
+
 ## Problemas comuns
 
 | Sintoma | Causa provável |

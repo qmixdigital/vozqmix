@@ -1,0 +1,129 @@
+===========================================================
+  VozQMIX - COMO CRIAR A CHAVE DA API
+===========================================================
+
+O VozQMIX manda o audio para um servico de inteligencia artificial
+transcrever. Para isso ele precisa de uma "chave da API": uma senha
+longa que identifica a sua conta.
+
+Voce cria essa chave uma unica vez, cola no VozQMIX, e nunca mais
+precisa mexer nisso.
+
+Recomendo a GROQ: e a mais rapida, tem uso gratuito generoso e nao
+pede cartao de credito para comecar.
+
+
+===========================================================
+  OPCAO 1 - GROQ (recomendada)
+===========================================================
+
+PASSO 1 - Criar a conta
+-----------------------
+  1. Abra:  https://console.groq.com
+  2. Clique em "Sign up" (ou "Log in", se ja tiver conta)
+  3. Entre com Google, GitHub ou e-mail
+  4. Confirme o e-mail se pedirem
+
+
+PASSO 2 - Criar a chave
+-----------------------
+  1. Ja logado, abra:  https://console.groq.com/keys
+     (ou clique em "API Keys" no menu da esquerda)
+
+  2. Clique no botao "Create API Key"
+
+  3. De um nome qualquer para identificar depois.
+     Sugestao:  VozQMIX
+
+  4. Clique em "Submit" / "Create"
+
+
+PASSO 3 - Copiar a chave  (ATENCAO: so aparece uma vez)
+-------------------------------------------------------
+  A chave aparece na tela comecando com:  gsk_
+
+  Exemplo do formato:
+     gsk_AbCdEf123456GhIjKlMnOpQrStUvWxYz7890aBcDeFgHiJkLmN
+
+  >>> COPIE AGORA. Ao fechar essa janela a chave nao pode mais
+      ser vista. Se perder, e so apagar e criar outra.
+
+  Dica: cole em algum lugar seguro antes de fechar a pagina.
+
+
+PASSO 4 - Colar no VozQMIX
+--------------------------
+  1. Abra o VozQMIX
+  2. Na primeira vez ele ja abre a tela pedindo a chave
+     (depois: icone na barra de menus > Configuracoes)
+  3. Em "Servico de transcricao" deixe: Groq
+  4. Cole a chave no campo "Chave da API"
+  5. Clique em "Validar chave" - deve aparecer "Chave valida"
+  6. Clique em "Salvar e iniciar"
+
+  Pronto. A chave fica guardada no Chaveiro (Keychain) do macOS,
+  criptografada, e nunca sai do seu computador.
+
+
+QUANTO CUSTA
+------------
+  A Groq tem um nivel gratuito com limite diario que da e sobra para
+  uso pessoal. Passando disso, a transcricao custa poucos centavos
+  por hora de audio.
+
+  Consulte os valores atuais em: https://groq.com/pricing
+
+
+===========================================================
+  OPCAO 2 - OPENAI (alternativa)
+===========================================================
+
+  1. Abra:  https://platform.openai.com/api-keys
+  2. Faca login (ou crie a conta)
+  3. Clique em "Create new secret key"
+  4. De o nome VozQMIX e confirme
+  5. Copie a chave - ela comeca com:  sk-
+  6. No VozQMIX, em "Servico de transcricao", escolha: OpenAI
+  7. Cole a chave, valide e salve
+
+  ATENCAO: a OpenAI exige credito pre-pago na conta. Sem saldo, a
+  chave e criada mas todas as transcricoes falham com erro de cota.
+  Adicione credito em: https://platform.openai.com/settings/organization/billing
+
+
+===========================================================
+  PROBLEMAS COMUNS
+===========================================================
+
+"Chave invalida" ao validar
+   - Confira se copiou a chave INTEIRA, sem espaco no comeco/fim
+   - Chave da Groq comeca com gsk_ / da OpenAI comeca com sk-
+   - Confira se o servico escolhido bate com o tipo da chave
+
+"Limite de requisicoes atingido"
+   - Voce passou do limite gratuito por minuto. Espere um pouco.
+   - Acontece mais se voce ditar varias vezes seguidas.
+
+"Creditos da API esgotados"  (OpenAI)
+   - Falta saldo na conta. Adicione credito no painel de billing.
+
+"Sem conexao com a internet"
+   - O VozQMIX GUARDA o audio e reenvia sozinho quando a conexao
+     voltar. Nada e perdido. As transcricoes recuperadas aparecem
+     no menu "Ultimas transcricoes".
+
+Perdi a chave
+   - Nao tem problema: apague a antiga no painel e crie outra.
+     Depois e so trocar em Configuracoes.
+
+
+===========================================================
+  SEGURANCA
+===========================================================
+
+  - A chave e pessoal: nao compartilhe nem publique em lugar nenhum.
+  - Ela fica guardada no Chaveiro do macOS, nao em arquivo de texto.
+  - O audio e enviado para o servico apenas no momento da
+    transcricao; nada fica armazenado por aqui.
+  - Se desconfiar que a chave vazou, apague no painel do servico e
+    crie outra - leva um minuto.

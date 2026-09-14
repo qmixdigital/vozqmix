@@ -1,0 +1,3 @@
+# Dependências de desenvolvimento/build (não vão para o app final).
+-r requirements.txt
+py2app>=0.28.7

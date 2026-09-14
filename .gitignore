@@ -31,3 +31,6 @@ Desktop.ini
 
 # Environment
 .env
+
+# Configuracao local do assistente (pessoal)
+.claude/

@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Virtual environment
+venv/
+.venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+
+# App data
+*.wav
+*.mp3
+*.flac
+
+# py2app
+*.icns
+*.log
+
+# Environment
+.env

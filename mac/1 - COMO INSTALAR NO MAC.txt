@@ -1,0 +1,171 @@
+===========================================================
+  VozQMIX - COMO INSTALAR NO MAC
+===========================================================
+
+O VozQMIX transcreve sua voz: voce segura uma tecla, fala, solta,
+e o texto aparece digitado onde o cursor estiver - em qualquer
+aplicativo.
+
+Ele mora na BARRA DE MENUS (no topo da tela), nao no Dock.
+
+
+-----------------------------------------------------------
+  ANTES DE COMECAR - por que nao veio pronto
+-----------------------------------------------------------
+
+Este pacote traz o codigo-fonte e um instalador automatico, e nao
+um aplicativo ja montado. O motivo: um aplicativo de macOS so pode
+ser gerado DENTRO de um Mac. As bibliotecas de audio e de sistema
+que o VozQMIX usa trazem partes compiladas especificamente para
+macOS, que nao existem em outro sistema.
+
+O instalador abaixo faz esse trabalho por voce, com dois cliques.
+
+Tempo total: uns 5 minutos, quase tudo esperando download.
+
+
+-----------------------------------------------------------
+  PASSO 1 - Copiar a pasta para o Mac
+-----------------------------------------------------------
+
+  Descompacte o arquivo VozQMIX-Mac.zip no Mac.
+  Sugestao: deixe a pasta na Area de Trabalho ou em Documentos.
+
+
+-----------------------------------------------------------
+  PASSO 2 - Rodar o instalador
+-----------------------------------------------------------
+
+  Dentro da pasta, de DOIS CLIQUES em:
+
+        instalar.command
+
+  Vai abrir uma janela preta (Terminal) mostrando o progresso.
+  Ela faz tudo: confere o Python, instala o que falta, testa e
+  gera o VozQMIX.app em /Applications.
+
+  SE O MAC BLOQUEAR o arquivo dizendo que e de "desenvolvedor nao
+  identificado":
+
+     - Clique no arquivo com o botao DIREITO
+     - Escolha "Abrir"
+     - Confirme "Abrir" na janela que aparecer
+
+     (isso so e necessario na primeira vez)
+
+  SE APARECER "Python 3 nao encontrado":
+
+     O instalador abre sozinho a pagina de download do Python.
+     Instale, e depois rode o instalar.command de novo.
+
+
+-----------------------------------------------------------
+  PASSO 3 - Autorizar (a parte que todo mundo esquece)
+-----------------------------------------------------------
+
+  O macOS bloqueia por padrao qualquer programa que leia o teclado
+  ou cole texto. SEM AUTORIZAR, O VOZQMIX ABRE E NAO FAZ NADA -
+  sem mensagem de erro nenhuma.
+
+  ACESSIBILIDADE (obrigatoria):
+
+     1. Abra o VozQMIX (ele aparece na barra de menus, no topo)
+     2. Ajustes do Sistema > Privacidade e Seguranca > Acessibilidade
+     3. Ligue a chavinha do VozQMIX
+        (se ele nao estiver na lista, clique em "+" e escolha
+         o VozQMIX em Aplicativos)
+
+     O proprio app abre essa tela sozinho quando percebe que falta.
+
+  MICROFONE (obrigatoria):
+
+     Aparece automaticamente na primeira vez que voce gravar.
+     Clique em "Permitir".
+
+  GRAVACAO DE TELA (opcional):
+
+     Serve so para o app ler o titulo da janela ativa e melhorar
+     a precisao em nomes proprios. Pode deixar desligada.
+
+
+-----------------------------------------------------------
+  PASSO 4 - Chave da API
+-----------------------------------------------------------
+
+  Na primeira abertura o VozQMIX pede uma chave.
+
+  O passo a passo esta no arquivo:
+
+        2 - COMO CRIAR A CHAVE DA API.txt
+
+  Leva uns 2 minutos e e gratuito.
+
+
+-----------------------------------------------------------
+  COMO USAR
+-----------------------------------------------------------
+
+  GRAVAR   segure a tecla F9 e fale
+  PARAR    solte a tecla - a transcricao comeca sozinha
+  COLAR    o texto aparece onde o cursor estiver
+
+  Enquanto voce fala, aparece uma pilula na parte de baixo da tela
+  com o cronometro e o nivel do microfone.
+
+  No icone da barra de menus voce encontra:
+
+     Ultimas transcricoes ... recopiar algo que ja foi ditado
+     Configuracoes ......... trocar a tecla, microfone, dicionario
+     Iniciar com o sistema . abrir sozinho ao ligar o Mac
+     Sair .................. encerrar
+
+  TROCAR A TECLA: em teclados completos, F13 a F19 sao as melhores
+  (o macOS nao usa nenhuma delas). Em notebooks, prefira F9 a F12.
+
+
+-----------------------------------------------------------
+  SE QUISER SO TESTAR, SEM INSTALAR
+-----------------------------------------------------------
+
+  De dois cliques em:
+
+        testar-sem-instalar.command
+
+  Roda o VozQMIX direto do codigo, sem gerar o aplicativo.
+  Nesse modo as permissoes sao pedidas para o TERMINAL, e nao para
+  o VozQMIX - entao autorize o Terminal em Acessibilidade.
+
+  Serve para conferir se tudo funciona antes de empacotar.
+
+
+-----------------------------------------------------------
+  SE ALGUMA COISA DER ERRADO
+-----------------------------------------------------------
+
+  O registro completo do que aconteceu fica em:
+
+        ~/Library/Logs/VozQMIX/vozqmix.log
+
+  Para abrir: no Finder, menu "Ir" > "Ir para a Pasta" e cole o
+  caminho acima.
+
+  Erros de instalacao ficam em:  /tmp/vozqmix-build.log
+
+  Me mande o final desses arquivos que eu identifico o problema.
+
+
+-----------------------------------------------------------
+  AVISO IMPORTANTE E HONESTO
+-----------------------------------------------------------
+
+  Esta versao para Mac foi escrita a partir de um computador
+  Windows e AINDA NAO FOI EXECUTADA EM NENHUM MAC.
+
+  A parte que nao depende do sistema (transcricao, historico,
+  fila de reenvio, configuracoes) tem 46 testes automatizados
+  passando. A parte nativa do macOS - barra de menus, atalho
+  global, colagem, pilula flutuante - so vai ser validada de
+  verdade na sua primeira execucao.
+
+  Ou seja: e bem provavel que algo precise de ajuste na primeira
+  tentativa. Se acontecer, mande o log que eu corrijo.
