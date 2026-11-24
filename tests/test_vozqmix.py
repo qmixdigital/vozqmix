@@ -496,6 +496,44 @@ class TestResolucaoDoMicrofone(unittest.TestCase):
         self.assertIn("padrão", avisos[0].lower())
 
 
+class TestPrazoDoDriverDeAudio(unittest.TestCase):
+    """Driver de áudio travado deve virar erro com prazo, nunca congelar."""
+
+    def setUp(self):
+        for nome, valor in (("OPEN_TIMEOUT_SECONDS", 0.3),
+                            ("CLOSE_TIMEOUT_SECONDS", 0.3),
+                            ("LOCK_TIMEOUT_SECONDS", 0.5)):
+            p = mock.patch.object(audio_recorder, nome, valor)
+            p.start(); self.addCleanup(p.stop)
+
+    def test_abrir_travado_levanta_erro_e_libera_o_estado(self):
+        import threading
+        solta = threading.Event()
+        self.addCleanup(solta.set)
+        p = mock.patch.object(audio_recorder.sd, 'InputStream',
+                              side_effect=lambda **kw: solta.wait(5))
+        p.start(); self.addCleanup(p.stop)
+        rec = AudioRecorder(device=None)
+        with self.assertRaises(audio_recorder.AudioTimeoutError):
+            rec.start()
+        self.assertFalse(rec.is_recording)
+        self.assertIsNone(rec._stream)
+
+    def test_fechar_travado_nao_prende_o_stop(self):
+        import threading
+        solta = threading.Event()
+        self.addCleanup(solta.set)
+        stream = mock.Mock()
+        stream.stop.side_effect = lambda: solta.wait(5)
+        rec = AudioRecorder(device=None)
+        rec._stream = stream
+        rec._is_recording = True
+        with self.assertRaises(audio_recorder.AudioTimeoutError):
+            rec.stop()
+        self.assertIsNone(rec._stream)
+        self.assertFalse(rec.is_recording)
+
+
 class TestFeedbackCache(unittest.TestCase):
     def test_reusa_som_do_cache(self):
         fb = Feedback(sounds_enabled=True, volume=0.2)

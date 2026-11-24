@@ -29,6 +29,63 @@ SILENCE_RMS = 0.0015  # abaixo disso o microfone está praticamente mudo
 CLIPPING_RATIO = 0.005
 CLIP_THRESHOLD = 32700  # de 32767: praticamente encostando no limite
 
+# Prazos das chamadas ao PortAudio. Com o serviço de áudio do Windows em
+# pane (ou um fone Bluetooth reconectando), abrir/parar/fechar o stream
+# pode bloquear para sempre; sem prazo, isso congelava o F9 e o encerramento.
+OPEN_TIMEOUT_SECONDS = 5.0
+CLOSE_TIMEOUT_SECONDS = 3.0
+LOCK_TIMEOUT_SECONDS = 8.0
+
+
+class AudioTimeoutError(RuntimeError):
+    """Uma chamada ao driver de áudio não respondeu dentro do prazo."""
+
+
+def _call_with_timeout(fn, timeout: float, etapa: str, on_abandon=None):
+    """
+    Roda fn() numa thread descartável e espera no máximo `timeout` segundos.
+    Se estourar, registra a etapa no log e levanta AudioTimeoutError; a thread
+    presa fica para trás (daemon) e, se um dia terminar, on_abandon(resultado)
+    limpa o que ela criou.
+    """
+    box = {}
+    done = threading.Event()
+    state = {"abandoned": False}
+    guard = threading.Lock()
+
+    def worker():
+        try:
+            box["value"] = fn()
+        except BaseException as e:  # noqa: BLE001 - repassado ao chamador
+            box["error"] = e
+        finally:
+            with guard:
+                done.set()
+                late = state["abandoned"]
+            if late and on_abandon and "value" in box:
+                try:
+                    on_abandon(box["value"])
+                except Exception:
+                    pass
+
+    threading.Thread(target=worker, daemon=True, name=f"audio-{etapa}").start()
+    if not done.wait(timeout):
+        with guard:
+            if not done.is_set():
+                state["abandoned"] = True
+        if state["abandoned"]:
+            logger.error(
+                f"Etapa '{etapa}' travou: sem resposta do driver de áudio "
+                f"em {timeout:.0f}s."
+            )
+            raise AudioTimeoutError(
+                f"O áudio do Windows não respondeu ao {etapa}. "
+                f"Verifique o microfone ou o serviço de áudio do Windows."
+            )
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
 
 @dataclass
 class Recording:
@@ -211,35 +268,57 @@ class AudioRecorder:
 
             def abrir(indice):
                 """Cria e inicia o stream, deixando o estado consistente."""
-                stream = sd.InputStream(
-                    samplerate=self.sample_rate,
-                    channels=self.channels,
-                    dtype='int16',
-                    device=indice,
-                    callback=callback,
-                    blocksize=1024,
-                )
+                logger.info(f"Abrindo o microfone (índice {indice})...")
+
+                def criar_e_iniciar():
+                    stream = sd.InputStream(
+                        samplerate=self.sample_rate,
+                        channels=self.channels,
+                        dtype='int16',
+                        device=indice,
+                        callback=callback,
+                        blocksize=1024,
+                    )
+                    try:
+                        stream.start()
+                    except Exception:
+                        try:
+                            stream.close()
+                        except Exception:
+                            pass
+                        raise
+                    return stream
+
+                def descartar_tardio(stream):
+                    # O driver respondeu depois do prazo: ninguém mais quer
+                    # esse stream, então fecha para não vazar.
+                    logger.warning("Stream aberto fora do prazo, fechando.")
+                    stream.stop()
+                    stream.close()
+
                 # A flag precisa estar de pé ANTES do start: o callback do
                 # PortAudio começa a chegar na hora e descarta o áudio se
                 # achar que a gravação não está ativa.
-                self._stream = stream
                 self._is_recording = True
                 self._start_time = time.time()
                 try:
-                    stream.start()
+                    stream = _call_with_timeout(
+                        criar_e_iniciar, OPEN_TIMEOUT_SECONDS,
+                        "abrir o microfone", on_abandon=descartar_tardio,
+                    )
                 except Exception:
                     self._is_recording = False
                     self._start_time = 0.0
                     self._stream = None
-                    try:
-                        stream.close()
-                    except Exception:
-                        pass
                     raise
+                self._stream = stream
                 return stream
 
             try:
                 abrir(dispositivo)
+            except AudioTimeoutError:
+                # Driver travado: tentar outro dispositivo só dobraria a espera.
+                raise
             except Exception as e:
                 # Última rede: o usuário já apertou a tecla e vai começar a
                 # falar. Melhor gravar pelo padrão do sistema do que perder
@@ -270,20 +349,37 @@ class AudioRecorder:
         Retorna None se nada útil foi capturado.
         O chamador é responsável por deletar (ou enfileirar) o arquivo.
         """
-        with self._lock:
+        if not self._lock.acquire(timeout=LOCK_TIMEOUT_SECONDS):
+            # start() ficou preso segurando o lock: não esperar para sempre.
+            logger.error(
+                "Etapa 'parar a gravação' travou: o microfone ainda está "
+                "sendo aberto por outra chamada."
+            )
+            self._is_recording = False
+            raise AudioTimeoutError(
+                "O áudio do Windows não respondeu ao parar a gravação."
+            )
+        try:
             if not self._is_recording and self._stream is None:
                 logger.debug("stop() sem gravação ativa, ignorando.")
                 return None
 
             self._is_recording = False
-            self._close_stream()
+            close_ok = self._close_stream()
             self._start_time = 0.0
             self._level = 0.0
 
             frames, self._frames = self._frames, []
+        finally:
+            self._lock.release()
 
         if not frames:
             logger.warning("Nenhum frame de áudio capturado.")
+            if not close_ok:
+                raise AudioTimeoutError(
+                    "O áudio do Windows travou ao fechar o microfone e nada "
+                    "foi gravado."
+                )
             return None
 
         audio_data = np.concatenate(frames, axis=0)
@@ -323,17 +419,28 @@ class AudioRecorder:
         return Recording(path=path, duration=duration, rms=rms, peak=peak,
                          clipped_ratio=clipped_ratio)
 
-    def _close_stream(self):
-        """Fecha o stream do PortAudio ignorando erros de driver."""
-        if self._stream is None:
-            return
+    def _close_stream(self) -> bool:
+        """
+        Fecha o stream do PortAudio com prazo, ignorando erros de driver.
+        Devolve False se o driver travou (o stream é abandonado).
+        """
+        stream = self._stream
+        if stream is None:
+            return True
+        self._stream = None
+
+        def fechar():
+            stream.stop()
+            stream.close()
+
         try:
-            self._stream.stop()
-            self._stream.close()
+            _call_with_timeout(fechar, CLOSE_TIMEOUT_SECONDS,
+                               "fechar o microfone")
+        except AudioTimeoutError:
+            return False
         except Exception as e:
             logger.warning(f"Erro ao fechar stream: {e}")
-        finally:
-            self._stream = None
+        return True
 
     def _write_audio(self, audio_data: np.ndarray) -> str | None:
         """

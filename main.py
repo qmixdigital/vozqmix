@@ -46,6 +46,7 @@ from window_context import (
 logger = logging.getLogger(__name__)
 
 STARTUP_FLUSH_DELAY = 6.0  # segundos até tentar reenviar pendentes ao abrir
+QUIT_TIMEOUT_SECONDS = 6.0  # prazo do encerramento limpo antes de forçar a saída
 
 
 class AppController:
@@ -641,28 +642,56 @@ class AppController:
         self._quitting = True
         logger.info("Encerrando VozQMIX...")
 
+        # Rede de segurança: se o encerramento limpo não terminar em poucos
+        # segundos (driver de áudio preso, thread travada), libera o mutex
+        # de instância única e força a saída, para o programa nunca ficar
+        # vivo e impedir que seja aberto de novo.
+        self._quit_stage = "início"
+        timer = threading.Timer(QUIT_TIMEOUT_SECONDS, self._force_exit)
+        timer.daemon = True
+        timer.start()
+
+        self._quit_stage = "parar o atalho de teclado"
         if self.hotkey_manager:
             self.hotkey_manager.stop()
         try:
             # Se estava gravando, fecha o stream e joga fora o arquivo:
             # sair no meio de uma fala não deve deixar lixo no %TEMP%.
+            self._quit_stage = "fechar o microfone"
             leftover = self.recorder.stop()
             if leftover:
                 self._discard(leftover.path)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.error(f"Falha ao fechar o microfone no encerramento: {e}")
 
+        self._quit_stage = "sair do loop da interface"
         if self.bridge and self.root:
             self.bridge.post(self.root.quit)
 
+    def _force_exit(self):
+        """Encerramento limpo estourou o prazo: libera o mutex e sai."""
+        logger.error(
+            f"Encerramento travou na etapa '{getattr(self, '_quit_stage', '?')}' "
+            f"(prazo de {QUIT_TIMEOUT_SECONDS:.0f}s). Forçando a saída."
+        )
+        try:
+            release_single_instance()
+        finally:
+            logging.shutdown()
+            os._exit(0)
+
     def _cleanup(self):
         """Roda na thread principal, depois do mainloop."""
+        self._quit_stage = "parar a ponte da interface"
         if self.bridge:
             self.bridge.stop()
+        self._quit_stage = "destruir o overlay"
         if self.overlay:
             self.overlay.destroy()
+        self._quit_stage = "remover o ícone da bandeja"
         if self.tray:
             self.tray.stop()
+        self._quit_stage = "destruir a janela"
         if self.root:
             try:
                 self.root.destroy()
