@@ -79,6 +79,38 @@ GPT4O_PROMPT_TERMS_MAX = 3
 GPT4O_PREFERRED_TERMS = ("QMIX", "Kátia", "Jean")
 
 
+def is_quota_error(error) -> bool:
+    """429 de limite/cota (rate_limit_exceeded, RPD, insufficient_quota)."""
+    low = str(error).lower()
+    if getattr(error, "status_code", None) == 429:
+        return True
+    return any(m in low for m in (
+        "429", "rate_limit_exceeded", "rate limit", "ratelimit",
+        "insufficient_quota", "quota",
+    ))
+
+
+def parse_retry_seconds(error) -> float | None:
+    """Lê 'try again in 14m24s' (ou 1h2m3.5s) da mensagem; None se não vier."""
+    m = re.search(r"try again in\s+([0-9hms.\s]+)", str(error), re.I)
+    if not m:
+        return None
+    txt = m.group(1)
+    total = 0.0
+    found = False
+    for val, unit in re.findall(r"([0-9.]+)\s*(ms|h|m|s)", txt):
+        try:
+            v = float(val)
+        except ValueError:
+            continue
+        found = True
+        total += {"h": 3600, "m": 60, "s": 1, "ms": 0.001}[unit] * v
+    return total if found else None
+
+
+DEFAULT_LIMIT_SECONDS = 3600
+
+
 def uses_short_prompt(model: str) -> bool:
     return "transcribe" in (model or "").lower()
 
@@ -198,6 +230,11 @@ class Transcriber:
         window_context: bool = True,
         smart_profiles: bool = True,
         on_model_changed=None,
+        fallback_api_key: str = "",
+        fallback_provider: str = "openai",
+        fallback_model: str = "gpt-4o-transcribe",
+        fallback_post_model: str = "gpt-4o-mini",
+        on_fallback=None,
     ):
         self.provider = provider
         self.model = model
@@ -212,6 +249,43 @@ class Transcriber:
         self.on_model_changed = on_model_changed
         self.client = OpenAI(api_key=api_key, base_url=_base_url_for(provider))
         self._last_call = 0.0
+        # Reserva: usada quando o provedor principal bate o limite.
+        self.fallback_provider = fallback_provider
+        self.fallback_model = fallback_model
+        self.fallback_post_model = fallback_post_model
+        self.on_fallback = on_fallback
+        self.fallback_client = (
+            OpenAI(api_key=fallback_api_key, base_url=_base_url_for(fallback_provider))
+            if fallback_api_key else None
+        )
+        self._limited_until = 0.0
+
+    # ── Reserva por limite de uso ───────────────────────────────────────
+    def _fallback_active(self) -> bool:
+        return self.fallback_client is not None and time.time() < self._limited_until
+
+    def _mark_limited(self, error) -> bool:
+        """Registra o limite do principal. False se não há reserva."""
+        if self.fallback_client is None:
+            return False
+        secs = parse_retry_seconds(error) or DEFAULT_LIMIT_SECONDS
+        self._limited_until = time.time() + secs
+        hhmm = time.strftime("%H:%M", time.localtime(self._limited_until))
+        msg = f"{self.provider.capitalize()} no limite, usando {self.fallback_provider.capitalize() if self.fallback_provider != 'openai' else 'OpenAI'} até {hhmm}"
+        logger.warning(msg)
+        if self.on_fallback:
+            try:
+                self.on_fallback(msg)
+            except Exception:
+                pass
+        return True
+
+    def _route(self):
+        """(client, model, post_model, em_reserva) da rota atual."""
+        if self._fallback_active():
+            return (self.fallback_client, self.fallback_model,
+                    self.fallback_post_model, True)
+        return self.client, self.model, self.post_process_model, False
 
     # ── Aquecimento ─────────────────────────────────────────────────────
     def warm_up(self):
@@ -254,6 +328,14 @@ class Transcriber:
                 break
             except Exception as e:
                 last_error = e
+                if (not self._fallback_active() and is_quota_error(e)
+                        and self._mark_limited(e)):
+                    try:
+                        text = self._transcribe_once(audio_file_path, window_title)
+                        break
+                    except Exception as e2:
+                        logger.error(f"Erro na transcrição pela reserva: {e2}")
+                        raise
                 if attempt < attempts - 1 and is_transient(e):
                     delay = 0.6 * (2 ** attempt)
                     logger.warning(
@@ -273,7 +355,7 @@ class Transcriber:
             return None
 
         reason = detect_artifact(
-            text, self.dictionary, self._whisper_prompt(window_title), weak_audio
+            text, self.dictionary, self._whisper_prompt(window_title, self._route()[1]), weak_audio
         )
         if reason:
             logger.warning(f"Texto descartado ({reason}); {len(text)} caracteres.")
@@ -287,22 +369,24 @@ class Transcriber:
         return text
 
     def _transcribe_once(self, audio_file_path: str, window_title: str) -> str:
+        client, model, _post, reserva = self._route()
         logger.info(
-            f"Enviando áudio ({self.provider}, modelo: {self.model}, "
+            f"Enviando áudio ({self.fallback_provider if reserva else self.provider}"
+            f"{' [reserva]' if reserva else ''}, modelo: {model}, "
             f"{os.path.getsize(audio_file_path) // 1024} KB)..."
         )
-        prompt = self._whisper_prompt(window_title)
+        prompt = self._whisper_prompt(window_title, model)
 
         with open(audio_file_path, "rb") as audio_file:
             kwargs = dict(
-                model=self.model,
+                model=model,
                 file=audio_file,
                 language=self.language,
                 response_format="text",
             )
             if prompt:
                 kwargs["prompt"] = prompt
-            response = self.client.audio.transcriptions.create(**kwargs)
+            response = client.audio.transcriptions.create(**kwargs)
 
         self._last_call = time.time()
         text = (
@@ -313,13 +397,13 @@ class Transcriber:
         logger.info(f"Transcrição concluída: {len(text)} caracteres.")
         return text
 
-    def _whisper_prompt(self, window_title: str) -> str | None:
+    def _whisper_prompt(self, window_title: str, model: str | None = None) -> str | None:
         """
         Monta o prompt do Whisper: termos do dicionário + contexto da janela.
         O título entra depois dos termos e é curto de propósito — prompt longo
         aumenta a chance de o modelo "transcrever" o próprio prompt.
         """
-        if uses_short_prompt(self.model):
+        if uses_short_prompt(model or self.model):
             # gpt-4o-*-transcribe ecoa QUALQUER prompt (medido em 19/12/2026):
             # nada de prompt, só language. O dicionário vai ao pós-processamento.
             return None
@@ -458,8 +542,8 @@ class Transcriber:
         era uma linha de log que ninguém lia. Agora o app se recupera sozinho
         e avisa.
         """
-        def chamar(modelo: str):
-            return self.client.chat.completions.create(
+        def chamar(modelo: str, client=None):
+            return (client or self.client).chat.completions.create(
                 model=modelo,
                 messages=[
                     {"role": "system", "content": system},
@@ -469,9 +553,13 @@ class Transcriber:
                 max_tokens=self._polish_token_budget(text),
             )
 
+        if self._fallback_active():
+            return chamar(self.fallback_post_model, self.fallback_client)
         try:
             return chamar(self.post_process_model)
         except Exception as e:
+            if is_quota_error(e) and self._mark_limited(e):
+                return chamar(self.fallback_post_model, self.fallback_client)
             if not self._is_model_missing(e):
                 raise
 

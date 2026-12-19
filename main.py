@@ -152,6 +152,11 @@ class AppController:
             window_context=self.config.window_context,
             smart_profiles=self.config.smart_profiles,
             on_model_changed=self._on_post_model_changed,
+            fallback_api_key=self.config.fallback_api_key,
+            fallback_provider=self.config.fallback_provider,
+            fallback_model=self.config.fallback_model,
+            fallback_post_model=self.config.fallback_post_model,
+            on_fallback=self._notify,
         )
 
     def _show_setup(self) -> bool:

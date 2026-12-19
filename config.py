@@ -132,6 +132,13 @@ class Config:
     post_process: bool = True
     post_process_model: str = ""  # Modelo LLM; vazio = usa default do provider
 
+    # ── Reserva quando o provedor principal bate o limite (429) ──────────
+    # A chave fica criptografada no config como fallback_api_key_encrypted.
+    fallback_api_key: str = ""
+    fallback_provider: str = "openai"
+    fallback_model: str = "gpt-4o-transcribe"
+    fallback_post_model: str = "gpt-4o-mini"
+
     # ── Velocidade ──────────────────────────────────────────────────────
     # FLAC é lossless e ocupa ~metade de um WAV 16 kHz: upload bem mais rápido.
     audio_format: str = "flac"
@@ -188,6 +195,9 @@ class Config:
         if data.get('api_key'):
             data['api_key_encrypted'] = _dpapi_encrypt(data['api_key'])
             data['api_key'] = ""
+        if data.get('fallback_api_key'):
+            data['fallback_api_key_encrypted'] = _dpapi_encrypt(data['fallback_api_key'])
+        data['fallback_api_key'] = ""
         try:
             with open(self._config_path, 'w', encoding='utf-8') as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
@@ -216,8 +226,12 @@ class Config:
             elif data.get('api_key'):
                 config.api_key = data['api_key']
 
+            fb_encrypted = data.pop('fallback_api_key_encrypted', '')
+            if fb_encrypted:
+                config.fallback_api_key = _dpapi_decrypt(fb_encrypted)
+
             for key, value in data.items():
-                if key in ('api_key', '_config_path'):
+                if key in ('api_key', 'fallback_api_key', '_config_path'):
                     continue
                 if hasattr(config, key):
                     setattr(config, key, value)

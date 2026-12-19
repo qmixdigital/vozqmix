@@ -11,6 +11,7 @@ import logging
 import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -29,6 +30,7 @@ import text_injector  # noqa: E402
 from text_injector import CF_UNICODETEXT, TextInjector  # noqa: E402
 from transcriber import (  # noqa: E402
     Transcriber, detect_artifact, uses_short_prompt,
+    is_quota_error, parse_retry_seconds,
 )
 from utils import (  # noqa: E402
     _SharedRotatingFileHandler, friendly_error, is_transient,
@@ -165,6 +167,73 @@ class TestTravaEcoAlucinacao(unittest.TestCase):
 
     def test_texto_vazio_e_nulo(self):
         self.assertIsNone(self.det(""))
+
+
+class TestFallbackLimite(unittest.TestCase):
+    def setUp(self):
+        self.t = Transcriber(api_key="gsk_x", provider="groq",
+                             model="whisper-large-v3", post_process=False,
+                             fallback_api_key="sk-x", retry_attempts=0,
+                             dictionary=["QMIX"])
+        self.msgs = []
+        self.t.on_fallback = self.msgs.append
+        self.calls = []
+
+        def prim(**kw):
+            self.calls.append(("groq", kw["model"], "prompt" in kw))
+            raise RuntimeError("Error code: 429 - rate_limit_exceeded. Please try again in 14m24s.")
+
+        def fb(**kw):
+            self.calls.append(("openai", kw["model"], "prompt" in kw))
+            return "Texto pela reserva."
+
+        self.t.client = mock.Mock()
+        self.t.client.audio.transcriptions.create.side_effect = prim
+        self.t.fallback_client = mock.Mock()
+        self.t.fallback_client.audio.transcriptions.create.side_effect = fb
+        fd, self.path = tempfile.mkstemp(suffix=".flac"); os.close(fd)
+        with open(self.path, "wb") as f:
+            f.write(b"x")
+
+    def tearDown(self):
+        os.unlink(self.path)
+
+    def test_parse_tempo(self):
+        self.assertEqual(parse_retry_seconds("try again in 14m24s"), 864)
+        self.assertEqual(parse_retry_seconds("try again in 1h2m3.5s."), 3723.5)
+        self.assertIsNone(parse_retry_seconds("sem tempo"))
+        self.assertTrue(is_quota_error("Error code: 429"))
+        self.assertFalse(is_quota_error("connection reset"))
+
+    def test_429_refaz_na_openai_sem_prompt(self):
+        out = self.t.transcribe(self.path, weak_audio=False)
+        self.assertEqual(out, "Texto pela reserva.")
+        self.assertEqual(self.calls, [("groq", "whisper-large-v3", True),
+                                      ("openai", "gpt-4o-transcribe", False)])
+        self.assertIn("no limite", self.msgs[0])
+        self.assertGreater(self.t._limited_until - time.time(), 800)
+        self.assertLess(self.t._limited_until - time.time(), 900)
+
+    def test_durante_o_limite_nao_tenta_groq(self):
+        self.t.transcribe(self.path)
+        self.calls.clear()
+        self.t.transcribe(self.path)
+        self.assertEqual([c[0] for c in self.calls], ["openai"])
+
+    def test_sem_reserva_o_429_sobe(self):
+        self.t.fallback_client = None
+        with self.assertRaises(RuntimeError):
+            self.t.transcribe(self.path)
+
+    def test_polish_429_usa_mini_da_openai(self):
+        self.t.post_process = True
+        self.t.client.chat.completions.create.side_effect = RuntimeError("429 rate_limit_exceeded")
+        self.t.fallback_client.chat.completions.create.return_value = mock.Mock(
+            choices=[mock.Mock(message=mock.Mock(content="ok"))])
+        self.t._create_polish("s", "u", "texto")
+        self.assertEqual(
+            self.t.fallback_client.chat.completions.create.call_args.kwargs["model"],
+            "gpt-4o-mini")
 
 
 class TestModeloAposentado(unittest.TestCase):
