@@ -14,6 +14,7 @@ corta boa parte do tempo de envio sem perder nada de qualidade.
 import sounddevice as sd
 import soundfile as sf
 import numpy as np
+import os
 import tempfile
 import threading
 import time
@@ -370,6 +371,7 @@ class AudioRecorder:
                 return None
 
             self._is_recording = False
+            wall = (time.time() - self._start_time) if self._start_time else 0.0
             close_ok = self._close_stream()
             self._start_time = 0.0
             self._level = 0.0
@@ -388,6 +390,8 @@ class AudioRecorder:
             return None
 
         audio_data = np.concatenate(frames, axis=0)
+
+        audio_data = self._fix_clock_drift(audio_data, wall)
 
         duration = len(audio_data) / self.sample_rate
         if duration < MIN_DURATION_SECONDS:
@@ -420,9 +424,41 @@ class AudioRecorder:
         path = self._write_audio(audio_data)
         if not path:
             return None
+        try:  # cópia do último áudio enviado, para diagnóstico
+            import shutil
+            from utils import get_appdata_dir
+            shutil.copyfile(path, os.path.join(get_appdata_dir(), "last_audio" + os.path.splitext(path)[1]))
+        except Exception:
+            pass
 
         return Recording(path=path, duration=duration, rms=rms, peak=peak,
                          clipped_ratio=clipped_ratio)
+
+    def _fix_clock_drift(self, audio_data, wall: float):
+        """
+        Conferência de relógio: o áudio capturado tem de durar o mesmo que o
+        tempo real da gravação. Em 19/12/2026 o microfone da webcam (padrão do
+        Windows) entregava só ~72% das amostras declaradas: o áudio chegava
+        acelerado e os dois modelos transcreviam lixo. Se faltar mais de 8%,
+        estica o áudio para a duração real e avisa no log.
+        """
+        if wall < 1.0 or len(audio_data) == 0:
+            return audio_data
+        expected = wall * self.sample_rate
+        got = len(audio_data)
+        ratio = got / expected
+        if 0.92 <= ratio <= 1.08:
+            return audio_data
+        logger.warning(
+            f"RELÓGIO DO MICROFONE FORA: capturou {ratio * 100:.0f}% do tempo real "
+            f"({got / self.sample_rate:.1f}s de {wall:.1f}s); corrigindo a "
+            f"duração. Troque o microfone padrão se a transcrição sair errada."
+        )
+        n = int(expected)
+        x_old = np.arange(got, dtype=np.float64)
+        x_new = np.linspace(0, got - 1, n)
+        fixed = np.interp(x_new, x_old, audio_data.reshape(-1).astype(np.float64))
+        return np.clip(fixed, -32768, 32767).astype(np.int16).reshape(-1, 1)
 
     def _close_stream(self) -> bool:
         """
