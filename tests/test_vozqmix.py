@@ -27,7 +27,9 @@ from history import History  # noqa: E402
 from pending import PendingQueue  # noqa: E402
 import text_injector  # noqa: E402
 from text_injector import CF_UNICODETEXT, TextInjector  # noqa: E402
-from transcriber import Transcriber  # noqa: E402
+from transcriber import (  # noqa: E402
+    Transcriber, detect_artifact, uses_short_prompt,
+)
 from utils import (  # noqa: E402
     _SharedRotatingFileHandler, friendly_error, is_transient,
 )
@@ -116,6 +118,53 @@ class TestPolishGuards(unittest.TestCase):
     def test_disabled_post_process_never_polishes(self):
         self.t.post_process = False
         self.assertFalse(self.t._should_polish(" ".join(["palavra"] * 50)))
+
+
+class TestTravaEcoAlucinacao(unittest.TestCase):
+    DICIO = ["QMIX", "Jean", "favicon", ".htaccess", "Claude", "home", "hrefs",
+             "expirado", "Semrush", "Quiz", "IndexNow", "Guest Post", "Kátia"]
+
+    def det(self, text, weak=False, prompt=None):
+        return detect_artifact(text, self.DICIO, prompt, weak)
+
+    def test_lista_do_dicionario_e_descartada(self):
+        eco = "QMIX, Jean, favicon, .htaccess, Claude, home, hrefs, expirado, Semrush, Quiz, IndexNow"
+        self.assertIsNotNone(self.det(eco))
+
+    def test_eco_do_prompt_curto_e_descartado(self):
+        t = Transcriber(api_key="sk-test", provider="openai",
+                        model="gpt-4o-transcribe", dictionary=self.DICIO)
+        p = t._whisper_prompt("janela")
+        self.assertLess(len(p), 140)
+        self.assertNotIn("favicon", p)
+        self.assertIsNotNone(self.det(p, prompt=p))
+
+    def test_prompt_whisper_antigo_continua_com_dicionario(self):
+        t = Transcriber(api_key="gsk_test", provider="groq", dictionary=self.DICIO)
+        self.assertIn("favicon", t._whisper_prompt(""))
+        self.assertFalse(uses_short_prompt("whisper-large-v3-turbo"))
+        self.assertTrue(uses_short_prompt("gpt-4o-mini-transcribe"))
+
+    def test_espaco_em_branco_em_audio_fraco(self):
+        self.assertIsNotNone(self.det("Espaço em branco.", weak=True))
+
+    def test_espaco_em_branco_em_fala_normal_passa(self):
+        self.assertIsNone(self.det("Espaço em branco.", weak=False))
+
+    def test_frases_fantasma(self):
+        self.assertIsNotNone(self.det("Legendas pela comunidade Amara.org", weak=True))
+        self.assertIsNotNone(self.det("Obrigado por assistir!", weak=True))
+        self.assertIsNotNone(self.det(
+            "Novas estratégias e ferramentas para otimizar o SEO do seu site.", weak=True))
+
+    def test_frase_normal_com_qmix_passa(self):
+        self.assertIsNone(self.det(
+            "Peça para a Kátia conferir se a QMIX já publicou a matéria do cliente hoje.", weak=True))
+        self.assertIsNone(self.det("Me gere em HTML e abra no meu navegador.", weak=True))
+        self.assertIsNone(self.det("Abra a home da QMIX e confira o favicon do site.", weak=False))
+
+    def test_texto_vazio_e_nulo(self):
+        self.assertIsNone(self.det(""))
 
 
 class TestModeloAposentado(unittest.TestCase):

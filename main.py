@@ -28,7 +28,7 @@ from utils import (
 )
 from config import Config
 from audio_recorder import AudioRecorder, Recording
-from transcriber import Transcriber
+from transcriber import Transcriber, TranscriptionRejected
 from text_injector import TextInjector
 from hotkey_manager import HotkeyManager
 from feedback import Feedback
@@ -327,7 +327,19 @@ class AppController:
                     recording.path,
                     window_title=window.clean_title,
                     profile=profile,
+                    weak_audio=recording.is_weak,
                 )
+            except TranscriptionRejected as e:
+                # Eco do prompt ou alucinação: não cola nada. O motivo vai ao
+                # log, o texto descartado não.
+                logger.warning(f"Ditado descartado: {e.reason}.")
+                self._discard(recording.path)
+                self.feedback.error_sound()
+                self._post_ui(
+                    self.overlay.flash_error,
+                    "Não entendi a fala, tente de novo",
+                )
+                return
             except Exception as e:
                 # Só falhas de ENVIO chegam aqui — um erro na entrega não pode
                 # ser confundido com "sem internet" nem reenfileirar o áudio.

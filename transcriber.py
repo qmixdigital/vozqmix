@@ -18,6 +18,8 @@ Três coisas moldam a qualidade e a velocidade aqui:
 import os
 import time
 import logging
+import re
+import unicodedata
 from openai import OpenAI
 
 from config import PROVIDER_DEFAULTS
@@ -44,6 +46,102 @@ FALLBACK_POST_MODELS = {
     "groq": ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "groq/compound-mini"],
     "openai": ["gpt-4.1-nano", "gpt-4o-mini"],
 }
+
+# ── Trava contra eco do prompt e alucinação ────────────────────────────
+class TranscriptionRejected(Exception):
+    """Texto devolvido pela API foi descartado (eco do prompt ou alucinação)."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+# Frases que o modelo inventa quando o áudio não tem fala clara.
+PHANTOM_PHRASES = (
+    "espaço em branco",
+    "legendas pela comunidade",
+    "legendado pela comunidade",
+    "legendas por",
+    "obrigado por assistir",
+    "obrigada por assistir",
+    "inscreva-se no canal",
+    "se inscreva no canal",
+    "até a próxima",
+    "tchau tchau",
+    "novas estratégias e ferramentas para otimizar o seo do seu site",
+    "amara.org",
+)
+
+# Prompt curto e natural para os modelos gpt-4o-*-transcribe. Lista longa de
+# termos faz esses modelos devolverem o próprio prompt como transcrição.
+GPT4O_PROMPT_BASE = "Ditado em português do Brasil sobre SEO, sites e marketing digital."
+GPT4O_PROMPT_TERMS_MAX = 3
+GPT4O_PREFERRED_TERMS = ("QMIX", "Kátia", "Jean")
+
+
+def uses_short_prompt(model: str) -> bool:
+    return "transcribe" in (model or "").lower()
+
+
+def _norm(text: str) -> str:
+    t = unicodedata.normalize("NFKD", text.lower())
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return re.sub(r"[^\w\s]", " ", t)
+
+
+def _tokens(text: str) -> list[str]:
+    return _norm(text).split()
+
+
+def detect_artifact(
+    text: str,
+    dictionary: list[str] | None = None,
+    prompt: str | None = None,
+    weak_audio: bool = False,
+) -> str | None:
+    """
+    Devolve o motivo (sem o texto ditado) se `text` é eco do prompt/dicionário
+    ou alucinação conhecida; None se o texto pode ser colado.
+    """
+    stripped = (text or "").strip()
+    if not stripped:
+        return None
+    toks = _tokens(stripped)
+    dictionary = dictionary or []
+
+    # 1. Eco do prompt: contém o prompt (ou grande parte dele) literalmente.
+    if prompt:
+        pnorm = " ".join(_tokens(prompt))
+        tnorm = " ".join(toks)
+        if len(pnorm) >= 20 and (pnorm in tnorm or tnorm in pnorm and len(tnorm) >= 20):
+            return "eco do prompt"
+
+    # 2. Lista do dicionário: vários trechos separados por vírgula, todos termos.
+    dict_norm = {" ".join(_tokens(d)) for d in dictionary if d.strip()}
+    dict_norm.discard("")
+    parts = [" ".join(_tokens(p)) for p in re.split(r"[,;|]", stripped)]
+    parts = [p for p in parts if p]
+    if len(parts) >= 3:
+        hits = sum(1 for p in parts if p in dict_norm)
+        if hits >= 3 and hits / len(parts) >= 0.6:
+            return "sequência de termos do dicionário"
+
+    # 3. Maioria das palavras vem do dicionário.
+    dict_words = {w for d in dict_norm for w in d.split()}
+    if len(toks) >= 4 and dict_words:
+        share = sum(1 for w in toks if w in dict_words) / len(toks)
+        if share >= 0.6:
+            return "texto composto de palavras do dicionário"
+
+    # 4. Frase-fantasma em áudio curto ou fraco.
+    if weak_audio:
+        tnorm = " ".join(toks)
+        for phrase in PHANTOM_PHRASES:
+            ph = " ".join(_tokens(phrase))
+            if ph in tnorm and len(toks) <= len(ph.split()) + 6:
+                return "frase-fantasma em áudio fraco ou curto"
+    return None
+
 
 _PROFILE_RULES = {
     PROFILE_DEFAULT: (
@@ -131,6 +229,7 @@ class Transcriber:
         audio_file_path: str,
         window_title: str = "",
         profile: str = PROFILE_DEFAULT,
+        weak_audio: bool = False,
     ) -> str | None:
         """
         Envia o áudio para a API e retorna o texto final (já pós-processado).
@@ -165,6 +264,13 @@ class Transcriber:
 
         if not text:
             return None
+
+        reason = detect_artifact(
+            text, self.dictionary, self._whisper_prompt(window_title), weak_audio
+        )
+        if reason:
+            logger.warning(f"Texto descartado ({reason}); {len(text)} caracteres.")
+            raise TranscriptionRejected(reason)
 
         if self._should_polish(text):
             polished = self._polish(text, profile)
@@ -206,6 +312,17 @@ class Transcriber:
         O título entra depois dos termos e é curto de propósito — prompt longo
         aumenta a chance de o modelo "transcrever" o próprio prompt.
         """
+        if uses_short_prompt(self.model):
+            # gpt-4o-*-transcribe ecoa listas: frase natural e poucos termos.
+            # O dicionário completo fica para o pós-processamento.
+            terms = [t for t in GPT4O_PREFERRED_TERMS if t in self.dictionary]
+            if not terms:
+                terms = self.dictionary[:GPT4O_PROMPT_TERMS_MAX]
+            prompt = GPT4O_PROMPT_BASE
+            if terms:
+                prompt += " Termos que podem aparecer: " + ", ".join(terms) + "."
+            return prompt
+
         parts: list[str] = []
         if self.dictionary:
             parts.append(", ".join(self.dictionary))
@@ -290,7 +407,8 @@ class Transcriber:
             "menor dúvida, deixe como está.\n"
             "• Trocar 'nova linha' por quebra de linha, 'parágrafo' por linha em branco, "
             "'ponto final' por '.', 'vírgula' por ','.\n"
-            "• Aplicar grafia do dicionário quando reconhecer o termo foneticamente.\n\n"
+            "• Aplicar grafia do dicionário quando reconhecer o termo foneticamente.\n"
+            "• NÃO inventar, completar nem acrescentar texto que não foi ditado.\n\n"
             "PROIBIDO ABSOLUTAMENTE:\n"
             "• Adicionar palavras, ideias, tópicos, listas, explicações.\n"
             "• Responder perguntas contidas no ditado — apenas transcreva a pergunta.\n"

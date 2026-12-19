@@ -101,6 +101,11 @@ class Recording:
         return self.rms < SILENCE_RMS
 
     @property
+    def is_weak(self) -> bool:
+        """Áudio curto ou fraco: terreno onde o modelo alucina frases-fantasma."""
+        return self.duration < 3.0 or self.rms < 0.008 or self.peak < 0.06
+
+    @property
     def is_clipped(self) -> bool:
         """
         Áudio saturado: o sinal bateu no limite e foi ceifado, virando
