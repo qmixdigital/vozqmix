@@ -135,9 +135,9 @@ class TestTravaEcoAlucinacao(unittest.TestCase):
         t = Transcriber(api_key="sk-test", provider="openai",
                         model="gpt-4o-transcribe", dictionary=self.DICIO)
         p = t._whisper_prompt("janela")
-        self.assertLess(len(p), 140)
-        self.assertNotIn("favicon", p)
-        self.assertIsNotNone(self.det(p, prompt=p))
+        self.assertIsNone(p)
+        self.assertIsNotNone(self.det("Teste de teste em português do Brasil."))
+        self.assertIsNotNone(self.det("context:"))
 
     def test_prompt_whisper_antigo_continua_com_dicionario(self):
         t = Transcriber(api_key="gsk_test", provider="groq", dictionary=self.DICIO)

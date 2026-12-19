@@ -133,6 +133,13 @@ def detect_artifact(
         if share >= 0.6:
             return "texto composto de palavras do dicionário"
 
+    # 3b. Resto do prompt antigo/novo vazando em texto curto.
+    tn = " ".join(toks)
+    if len(toks) <= 12 and re.search(
+        r"ditado em portugues|portugues do brasil|termos que podem aparecer|^context[eo]?$", tn
+    ):
+        return "eco de frase do prompt"
+
     # 4. Frase-fantasma em áudio curto ou fraco.
     if weak_audio:
         tnorm = " ".join(toks)
@@ -313,15 +320,9 @@ class Transcriber:
         aumenta a chance de o modelo "transcrever" o próprio prompt.
         """
         if uses_short_prompt(self.model):
-            # gpt-4o-*-transcribe ecoa listas: frase natural e poucos termos.
-            # O dicionário completo fica para o pós-processamento.
-            terms = [t for t in GPT4O_PREFERRED_TERMS if t in self.dictionary]
-            if not terms:
-                terms = self.dictionary[:GPT4O_PROMPT_TERMS_MAX]
-            prompt = GPT4O_PROMPT_BASE
-            if terms:
-                prompt += " Termos que podem aparecer: " + ", ".join(terms) + "."
-            return prompt
+            # gpt-4o-*-transcribe ecoa QUALQUER prompt (medido em 19/12/2026):
+            # nada de prompt, só language. O dicionário vai ao pós-processamento.
+            return None
 
         parts: list[str] = []
         if self.dictionary:
